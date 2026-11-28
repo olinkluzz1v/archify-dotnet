@@ -230,6 +230,43 @@ test('check: a clean run says nothing about coverage and the gate is unchanged',
   assert.doesNotMatch(text.stdout, /Not analyzed/);
 });
 
+test('check: the csharp summary names C# and discloses compiler scope and external type references', () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'csharp-basic');
+  const args = ['--language', 'csharp', '--fail-on', 'never'];
+  const json = check(root, [...args, '--json']);
+  assert.equal(json.status, 0, json.stdout + json.stderr);
+  const receipt = JSON.parse(json.stdout);
+  assert.equal(receipt.language, 'csharp');
+  assert.equal(receipt.coverage.languageScope.projects.length, 2);
+  assert.equal(receipt.coverage.unresolved.external, 2);
+  const text = formatText(receipt);
+  assert.match(text, /C# · 5 files · rules:/);
+  assert.match(text, /C#: 2 projects · 5 source files · \.NET .+ · Roslyn .+/);
+  assert.match(text, /Not analyzed: 0 excluded C# files · 2 external type references/);
+  assert.match(text, /Compiler-bound type references only; inspect coverage\.languageScope/);
+
+  const terminal = check(root, args);
+  assert.equal(terminal.status, 0, terminal.stdout + terminal.stderr);
+  assert.match(terminal.stdout, /C# · 5 files · rules:/);
+  assert.match(terminal.stdout, /Not analyzed: 0 excluded C# files · 2 external type references/);
+  const help = spawnSync(process.execPath, [ARCHIFY, 'code-analysis', '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /--language ts\|py\|java\|csharp\|go\|rust/);
+
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-csharp-prepare-'));
+  const prepared = prepare(root, out, ['--language', 'csharp']);
+  assert.equal(prepared.status, 0, prepared.stdout + prepared.stderr);
+  const receiptOut = JSON.parse(prepared.stdout);
+  assert.equal(receiptOut.summary.coverage.language, 'csharp');
+  assert.equal(receiptOut.summary.coverage.unresolved.external, 2);
+  for (const file of ['raw-facts.json', 'module-graph.json', 'findings.json', 'overview.json', 'repo.analysis.html']) {
+    assert.ok(fs.existsSync(path.join(out, 'analysis', file)), file);
+  }
+  const html = fs.readFileSync(path.join(out, 'analysis', 'repo.analysis.html'), 'utf8');
+  assert.ok(html.includes('id="bauify-analysis"') && html.includes('id="bauify-atlas-data"'), 'the offline workbench embeds Classic and Atlas data');
+  assert.ok(!/<script[^>]+\bsrc=/.test(html) && !/<link[^>]+\brel=["']stylesheet/.test(html), 'the offline workbench loads no external scripts or stylesheets');
+});
+
 test('check: threshold errors stay errors and partial coverage does not change the finding gate', (t) => {
   const root = fixture(t, {
     'src/ok.py': 'def answer():\n    return 42\n',

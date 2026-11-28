@@ -427,6 +427,37 @@
   function ref(file, line, rest, why, tone, rangeStart, rangeEnd, match) {
     return '<button type="button" class="ref" data-file="' + esc(file) + '" data-line="' + line + '" data-range-start="' + (rangeStart || '') + '" data-range-end="' + (rangeEnd || '') + '" data-match="' + (match ? esc(JSON.stringify(match)) : '') + '" data-why="' + esc(why || '') + '" data-tone="' + (tone || '') + '"><b>' + esc(match ? file : short(file)) + '</b> <em>(' + (match ? tr("lines") + " " + rangeStart + '–' + rangeEnd : tr("line ") + line) + ')</em>' + (rest ? ' ' + rest : '') + '</button>';
   }
+  function sourceDependencyKind(language) {
+    if (language === 'csharp') return tr("C# source dependency");
+    if (language === 'rust') return tr("Rust source dependency");
+    if (language === 'java') return tr("Java source dependency");
+    return null;
+  }
+  function structuralDependencyCopy(language) {
+    if (language === 'csharp') return {
+      kind: tr("C# source dependency · solid"),
+      why: tr("A recorded C# type reference; type initialization behavior was not assessed."),
+    };
+    if (language === 'rust') return {
+      kind: tr("Rust source dependency · solid"),
+      why: tr("A recorded Rust source dependency; runtime loading order was not assessed."),
+    };
+    return {
+      kind: tr("Java source dependency · solid"),
+      why: tr("A recorded Java import or type reference; class initialization behavior was not assessed."),
+    };
+  }
+  function dependencyEvidenceCopy(v, structural, language) {
+    if (structural) return structuralDependencyCopy(language());
+    if ([v.lazy, v.conditional, v.deferred, v.typeOnly].some(Boolean)) return {
+      kind: tr("deferred / conditional / type-only import · dashed"),
+      why: tr("Execution timing is not proven; deferred functions may be called during initialization. Type-only imports are not runtime dependencies."),
+    };
+    return {
+      kind: tr("recorded module-scope import · solid"),
+      why: tr("Recorded at module scope; execution order and runtime behavior are not verified."),
+    };
+  }
   function nextStepHtml(f) {
     var text = f.code === 'coupling/hub' ? tr("Check whether dependencies cluster by responsibility before splitting this module.")
       : f.code === 'coupling/concentration' ? tr("Decide whether this concentration is intended. A small shared kernel or one cohesive responsibility can be accepted with that reason; otherwise look for parts that change for different reasons or are used by only a few modules.")
@@ -462,7 +493,8 @@
       ev += '<div class="ev" style="margin-top:4px">' + (isCycle ? tr("Imports on the cycle — click one to see the code:") : crossing ? tr("Imports that cross the boundary — click one to see the code:") : leak ? tr("Imports that reach inside the module — click one to see the code:") : tr("Evidence — click to see the code:")) + '</div>';
       f.evidence.imports.slice(0, 8).forEach(function (v) {
         if (crossing) {
-          var kind = data.repository.language === 'java' ? tr("Java source dependency") : v.typeOnly ? tr("type-only import") : (v.lazy || v.conditional) ? tr("deferred or conditional import") : tr("module-scope import");
+          var sourceDependency = sourceDependencyKind(data.repository.language);
+          var kind = sourceDependency || (v.typeOnly ? tr("type-only import") : (v.lazy || v.conditional) ? tr("deferred or conditional import") : tr("module-scope import"));
           ev += ref(v.file, v.line, '<span>→ ' + esc(short(v.to)) + '</span> <em>· ' + kind + '</em>',
             tr("This import makes ") + crossing.from + tr(" depend on ") + crossing.to + tr(", which the configured rule forbids.") + (v.typeOnly ? tr(" It is type-only: nothing is loaded at runtime, but the layer still depends on code in the other layer.") : ''), tone);
           return;
@@ -472,11 +504,8 @@
             tr("This import reaches a file inside ") + modLabel(f.subject.module) + (f.evidence.entries.length ? tr(" instead of its entry point (") + f.evidence.entries.map(short).join(', ') + ').' : tr(", which has no entry file.")), tone);
           return;
         }
-        var deferred = v.lazy || v.conditional || v.deferred || v.typeOnly;
-        var structural = f.evidence.kind === 'structural';
-        var kindText = structural ? tr("Java source dependency · solid") : deferred ? tr("deferred / conditional / type-only import · dashed") : tr("recorded module-scope import · solid");
-        ev += ref(v.file, v.line, '<span>→ ' + esc(short(v.to)) + '</span> <em>· ' + kindText + '</em>',
-          structural ? tr("A recorded Java import or type reference; class initialization behavior was not assessed.") : deferred ? tr("Execution timing is not proven; deferred functions may be called during initialization. Type-only imports are not runtime dependencies.") : tr("Recorded at module scope; execution order and runtime behavior are not verified."), tone);
+        var copy = dependencyEvidenceCopy(v, f.evidence.kind === 'structural', function () { return data.repository.language; });
+        ev += ref(v.file, v.line, '<span>→ ' + esc(short(v.to)) + '</span> <em>· ' + copy.kind + '</em>', copy.why, tone);
       });
       if (f.evidence.imports.length > 8) ev += '<div class="ev">… ' + (f.evidence.imports.length - 8) + (tr(" more in findings.json") + "</div>");
     }
@@ -603,8 +632,8 @@
     });
   }
   // --- overview: project-level reading, built from data.overview ------------
-  var GROUPS = { 'coupling/import-cycle': tr("Import cycles"), 'coupling/cycle': tr("Module cycles"), 'coupling/hub': tr("Hub modules"), 'coupling/concentration': tr("Concentration"), 'coupling/internal-leak': tr("Internal imports"), 'architecture/boundary': tr("Boundary violations"), 'complexity/function': tr("Complex functions"), 'redundancy/duplicate-block': tr("Duplicate code") };
-  var LANGS = { py: 'Python', ts: 'JS/TS', java: 'Java', go: 'Go', rust: 'Rust', c: 'C', cpp: 'C++' };
+  var GROUPS = { 'coupling/import-cycle': data.repository.language === 'csharp' ? tr("Dependency cycles") : tr("Import cycles"), 'coupling/cycle': tr("Module cycles"), 'coupling/hub': tr("Hub modules"), 'coupling/concentration': tr("Concentration"), 'coupling/internal-leak': tr("Internal imports"), 'architecture/boundary': tr("Boundary violations"), 'complexity/function': tr("Complex functions"), 'redundancy/duplicate-block': tr("Duplicate code") };
+  var LANGS = { py: 'Python', ts: 'JS/TS', java: 'Java', csharp: 'C#', go: 'Go', rust: 'Rust', c: 'C', cpp: 'C++' };
   function fmt(n) { return Number(n).toLocaleString('en-US'); }
   function plural(n, word) {
     if (locale === 'zh-CN') {
@@ -615,11 +644,14 @@
   }
   function toneOf(severity) { return severity === 'error' ? 'red' : severity === 'warning' ? 'amber' : 'blue'; }
   function modLabel(id) { return moduleInfo[id] ? moduleInfo[id].label : id; }
+  function importCycleTitle(files) {
+    return (data.repository.language === 'csharp' ? tr("Dependency cycle · ") : tr("Import cycle · ")) + plural(files, 'file');
+  }
   function findingTitle(f) {
     if (f.external) { var title = f.message.split(/\r?\n/).find(function (line) { return line.trim(); }) || f.external.ruleId || f.code; return title.length > 160 ? title.slice(0, 157) + '…' : title; }
     var s = f.subject || {};
     if (f.code === 'redundancy/duplicate-block') return tr("Duplicate code");
-    if (f.code === 'coupling/import-cycle' && s.files) return tr("Import cycle · ") + plural(s.files.length, 'file');
+    if (f.code === 'coupling/import-cycle' && s.files) return importCycleTitle(s.files.length);
     if (f.code === 'coupling/cycle' && s.modules) return tr("Module cycle · ") + plural(s.modules.length, 'module');
     if (f.code === 'coupling/hub' && s.module) return modLabel(s.module) + tr(" connects many modules");
     if (f.code === 'coupling/concentration') return s.file ? short(s.file) + tr(" is a very large file") : modLabel(s.module) + tr(" concentrates the project");
@@ -755,6 +787,14 @@
     overview.querySelectorAll('.source-findings').forEach(function (button) { button.addEventListener('click', function () { showFindings('source:' + button.getAttribute('data-source')); }); });
     overview.scrollTop = 0;
   }
+  function unresolvedEvidence(c) {
+    var u = c.unresolved || {};
+    var typedRecords = c.language === 'csharp' ? u.external || 0 : 0;
+    return {
+      count: (u.unknown || 0) + (u.opaque || 0) + typedRecords,
+      noun: c.language === 'java' || c.language === 'csharp' ? 'dependency record' : 'import',
+    };
+  }
   function coverageHtml(c) {
     if (!c) return '';
     var lines = [];
@@ -765,9 +805,9 @@
     if (files.translationUnits !== undefined) lines.push(plural(files.translationUnits, 'translation unit') + tr(' in the compilation database') + (files.notCompiled ? ' · ' + plural(files.notCompiled, 'source file') + tr(' without a command') : ''));
     var pe = files.parseErrors || [];
     if (pe.length) lines.push(plural(pe.length, 'file') + tr(" could not be parsed: ") + pe.slice(0, 3).join(', ') + (pe.length > 3 ? ' …' : ''));
-    var u = c.unresolved || {}, unresolved = (u.unknown || 0) + (u.opaque || 0);
-    // Java counts each unresolved type reference as well as imports.
-    if (unresolved) lines.push(plural(unresolved, c.language === 'java' ? 'dependency record' : 'import') + tr(" could not be resolved"));
+    var unresolved = unresolvedEvidence(c);
+    // Java and C# count each unresolved type reference as well as imports.
+    if (unresolved.count) lines.push(plural(unresolved.count, unresolved.noun) + tr(" could not be resolved"));
     if (!standalone && (c.unmappedModules || []).length) lines.push(plural(c.unmappedModules.length, 'module') + tr(" not on this diagram"));
     if ((c.ambiguousModules || []).length) lines.push(plural(c.ambiguousModules.length, 'module') + tr(" mapped to several components; related imports remain at module level"));
     var run = (c.rules && c.rules.run) || [], off = (c.rules && c.rules.suppressed) || [];
@@ -781,7 +821,7 @@
     }
     var missing = [['complexity/', tr("complexity")], ['redundancy/', tr("duplication")], ['architecture/', tr("architecture boundaries (none configured)")]].filter(function (d) { return !run.some(function (r) { return r.indexOf(d[0]) === 0; }); }).map(function (d) { return d[1]; });
     if (missing.length) lines.push(tr("Not checked: ") + missing.join(', '));
-    var incomplete = (c.otherLanguages || []).length || files.notCompiled || pe.length || unresolved || off.length || (c.ambiguousModules || []).length || (dup && !dup.complete);
+    var incomplete = (c.otherLanguages || []).length || files.notCompiled || pe.length || unresolved.count || off.length || (c.ambiguousModules || []).length || (dup && !dup.complete);
     return ("<details class=\"coverage\">" + "<summary>" + tr("Analysis scope")) + ' · ' + esc(LANGS[c.language] || c.language || tr("Unknown")) + (incomplete ? tr(" · incomplete") : '') + '</summary><div class="ev cov">' + lines.map(function (l) { return '<div>' + esc(l) + '</div>'; }).join('') + '</div></details>';
   }
   // Duplicate detection reports its own file coverage: files it skipped (vendored,
@@ -922,7 +962,7 @@
     var boundaryViolations = data.findings.filter(function (f) { return f.code === 'architecture/boundary'; }).length;
     if (data.pullRequest) h += '<details class="pr-head-checks"><summary>' + esc(tr('PR head checks · {errors} error-level findings', { errors: errors })) + '</summary>';
     h += '<section class="health-summary" aria-label="' + esc(tr('Structural signals')) + '"><div class="health-primary ' + (errors ? 'attention' : 'positive') + '"><b>' + fmt(o.counts.findings) + '</b><span>' + esc(tr('findings')) + '</span><i>' + esc(!rules.length ? tr('No checks ran') : errors ? tr('{count} errors', { count: errors }) : tr('No errors')) + '</i></div>';
-    h += '<div class="health-facts"><span>' + esc(tr('Import cycles')) + '<b>' + (rules.indexOf('coupling/import-cycle') !== -1 ? fmt(fileCycles) : tr('Not checked')) + '</b></span><span>' + esc(tr('Module cycles')) + '<b>' + (rules.indexOf('coupling/cycle') !== -1 ? fmt(moduleCycles) : tr('Not checked')) + '</b></span><span>' + esc(tr('Boundary violations')) + '<b>' + (!o.coverage.boundaries || !o.coverage.boundaries.rules ? tr('Not configured') : rules.indexOf('architecture/boundary') !== -1 ? fmt(boundaryViolations) : tr('Not checked')) + '</b></span></div>';
+    h += '<div class="health-facts"><span>' + esc(GROUPS['coupling/import-cycle']) + '<b>' + (rules.indexOf('coupling/import-cycle') !== -1 ? fmt(fileCycles) : tr('Not checked')) + '</b></span><span>' + esc(tr('Module cycles')) + '<b>' + (rules.indexOf('coupling/cycle') !== -1 ? fmt(moduleCycles) : tr('Not checked')) + '</b></span><span>' + esc(tr('Boundary violations')) + '<b>' + (!o.coverage.boundaries || !o.coverage.boundaries.rules ? tr('Not configured') : rules.indexOf('architecture/boundary') !== -1 ? fmt(boundaryViolations) : tr('Not checked')) + '</b></span></div>';
     if (o.counts.acceptedErrors) h += '<p class="scope-line">' + esc(tr('{open} open · {accepted} accepted error-level findings', { open: o.counts.error, accepted: o.counts.acceptedErrors })) + '</p>';
     // A thin ring is still a finding, not an all-clear: say what each ring weight means.
     if (svg) h += '<p class="halo-legend" aria-label="' + esc(tr('Diagram rings')) + '"><span><i class="heavy"></i>' + esc(tr('Concentrated')) + '</span><span><i class="thin"></i>' + esc(tr('Has findings')) + '</span><span><i class="dashed"></i>' + esc(tr('Not analyzed')) + '</span></p>';

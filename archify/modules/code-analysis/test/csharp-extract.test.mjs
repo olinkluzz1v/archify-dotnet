@@ -75,15 +75,25 @@ test('csharp: function complexity and nesting measurements feed the shared rule'
   assert.equal(expressionProperty.complexity, 2);
 });
 
-test('csharp: the module graph reports the known cycle with exact membership', () => {
+test('csharp: the module graph reports the known cycle as structural evidence with exact membership', () => {
   const facts = analyze();
   const graph = buildGraph(facts, config());
   const findings = evaluateGraph(graph, config(), facts);
   const cycle = findings.diagnostics.find((diagnostic) => diagnostic.code === 'coupling/cycle');
   assert.ok(cycle, 'module coupling cycle reported');
+  assert.equal(cycle.severity, 'error');
+  assert.equal(cycle.evidence.kind, 'structural');
+  assert.match(cycle.message, /structural C# dependency cycle/);
+  assert.doesNotMatch(cycle.message, /module-scope|deferred|conditional|type-only/);
   const subjects = JSON.stringify(cycle.subjects || cycle);
   assert.ok(subjects.includes('src-app-data') && subjects.includes('src-app-services'), 'cycle membership is exactly Services and Data');
   assert.ok(!subjects.includes('src-app-web'), 'Web is not part of the cycle');
+  const fileCycle = findings.diagnostics.find((diagnostic) => diagnostic.code === 'coupling/import-cycle');
+  assert.ok(fileCycle, 'file dependency cycle reported');
+  assert.equal(fileCycle.severity, 'warning');
+  assert.equal(fileCycle.evidence.kind, 'structural');
+  assert.match(fileCycle.message, /C# files form a structural dependency cycle/);
+  assert.doesNotMatch(fileCycle.message, /module-scope import|partially initialized|deferred or conditional/);
 });
 
 test('csharp: root projects group cleanly and unsupported project references stay visible', () => {

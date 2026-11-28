@@ -307,6 +307,117 @@ test('Code Analysis presents Java cycles as structural dependencies in the brows
   }
 });
 
+test('Code Analysis presents C# cycles as structural dependencies and Atlas hands their evidence back to Classic', {
+  skip: chrome ? false : 'Set ARCHIFY_CHROME to run Code Analysis browser coverage.',
+}, async t => {
+  const fixture = fileURLToPath(new URL('../archify/modules/code-analysis/test/fixtures/csharp-basic', import.meta.url));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-csharp-browser-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const root = path.join(scratch, 'repo');
+  fs.cpSync(fixture, root, { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  const url = 'https://github.com/example/csharp-analysis-fixture';
+  git('remote', 'add', 'origin', url);
+  git('add', '.');
+  git('commit', '-qm', 'C# browser fixture');
+  const repository = { url, revision: git('rev-parse', 'HEAD').trim(), link_mode: 'local-only' };
+  const ir = path.join(scratch, 'input.json');
+  fs.writeFileSync(ir, JSON.stringify({
+    schema_version: 1, diagram_type: 'architecture',
+    meta: { title: 'C# dependency cycle', output: 'architecture.html', repository },
+    components: [
+      { id: 'web', type: 'backend', label: 'Web', pos: [40, 40], size: [170, 64], sources: [{ path: 'src/App/Web/HomeController.cs' }] },
+      { id: 'services', type: 'backend', label: 'Services', pos: [300, 40], size: [170, 64], sources: [{ path: 'src/App/Services/TimesheetService.cs' }] },
+      { id: 'data', type: 'database', label: 'Data', pos: [560, 40], size: [170, 64], sources: [{ path: 'src/App/Data/Stores.cs' }] },
+      { id: 'core', type: 'backend', label: 'Core', pos: [820, 40], size: [170, 64], sources: [{ path: 'src/Core/Clock.cs' }] },
+    ],
+    connections: [
+      { from: 'web', to: 'services', label: 'uses' },
+      { from: 'web', to: 'core', label: 'uses' },
+      { from: 'services', to: 'data', label: 'uses' },
+      { from: 'data', to: 'services', label: 'uses' },
+    ],
+  }));
+  const view = await startAnalysisView([root, '--ir', ir, '--out', path.join(scratch, 'view'), '--language', 'csharp']);
+  const sockets = new Set();
+  view.server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
+  t.after(() => new Promise(resolve => { view.server.close(resolve); for (const socket of sockets) socket.destroy(); }));
+  const browser = new ChromeVisualBrowser(chrome);
+  t.after(() => browser.close());
+  const session = await browser.sessionPromise;
+  const send = (method, params = {}) => browser.cdp.send(method, params, session);
+  const run = async expression => {
+    const response = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    assert.equal(response.exceptionDetails, undefined, response.exceptionDetails?.exception?.description);
+    return response.result?.value;
+  };
+  const until = (condition, what) => run(`new Promise((resolve, reject) => { const deadline = Date.now() + 10000; const poll = () => {
+    if (${condition}) return resolve(true);
+    if (Date.now() > deadline) return reject(new Error(${JSON.stringify(what)}));
+    setTimeout(poll, 25);
+  }; poll(); })`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+  const loaded = browser.cdp.waitFor('Page.loadEventFired', session);
+  await send('Page.navigate', { url: view.url });
+  await loaded;
+  assert.equal(await run("document.querySelector('#code-analysis-start') !== null"), true, 'the authored diagram starts with a Code Analysis button');
+  await run("document.getElementById('code-analysis-start').click()");
+  await until("document.documentElement.getAttribute('data-bauify') === 'on'", 'C# analysis did not open');
+
+  assert.match(await run("document.querySelector('details.coverage summary').textContent"), /^Analysis scope · C# · incomplete/);
+  const coverage = await run("document.querySelector('details.coverage').textContent");
+  assert.match(coverage, /C# · 5 files analyzed/);
+  assert.match(coverage, /2 dependency records could not be resolved/);
+  assert.doesNotMatch(coverage, /imports? could not be resolved/);
+  assert.match(await run("document.getElementById('bauify-overview').textContent"), /Dependency cycles/);
+
+  const openFinding = async title => {
+    await run(`[...document.querySelectorAll('#bauify-overview .bauify-item')].find(el => el.querySelector('b').textContent.startsWith(${JSON.stringify(title)})).click()`);
+    await until(`document.querySelector('#bauify-detail h3')?.textContent.startsWith(${JSON.stringify(title)})`, title + ' detail did not open');
+    return run("document.getElementById('bauify-detail').textContent");
+  };
+  const fileCycle = await openFinding('Dependency cycle');
+  assert.match(fileCycle, /C# files form a structural dependency cycle/);
+  assert.match(fileCycle, /import risk: not-assessed/);
+  assert.match(fileCycle, /Type initialization order and runtime failure were not assessed/);
+  assert.match(fileCycle, /C# source dependency · solid/);
+  assert.doesNotMatch(fileCycle, /partially initialized|module-scope import|deferred or conditional imports|\bundefined\b/);
+  await run("document.querySelector('#bauify-detail .close').click()");
+  const moduleCycle = await openFinding('Module cycle');
+  assert.match(moduleCycle, /modules form a structural C# dependency cycle/);
+  assert.match(moduleCycle, /Project feature-directory grouping does not establish file cycles or type initialization behavior/);
+  assert.doesNotMatch(moduleCycle, /partially initialized|module-scope import|deferred or conditional imports|\bundefined\b/);
+  await run("document.querySelector('#bauify-detail .close').click()");
+
+  await run("document.querySelector('g[data-node-id=services]').dispatchEvent(new MouseEvent('click', { bubbles: true }))");
+  assert.equal(await run("document.documentElement.getAttribute('data-bauify-pick')"), 'node');
+  assert.match(await run("document.getElementById('bauify-panel').textContent"), /structural C# dependency cycle \(2 files\); type initialization not assessed/);
+  await run("document.querySelector('#bauify-panel .back').click()");
+
+  await run("document.querySelector('.views-option[data-view=atlas]').click()");
+  const atlas = JSON.parse(await run("document.getElementById('bauify-atlas-data').textContent"));
+  assert.equal(atlas.language, 'csharp');
+  assert.equal(atlas.files.length, 5);
+  assert.equal(atlas.edges.length, 4);
+  assert.ok(atlas.functions.some(fn => fn[1] === 'App.Web.HomeController.Complex'));
+  await until(`document.documentElement.getAttribute('data-bauify-atlas-drawn') === '${atlas.edges.length}'`, 'C# atlas did not draw');
+  assert.deepEqual(await run("Array.from(document.querySelectorAll('#bauify-atlas .atlas-stats .stats b'), b => b.textContent)"), ['5', '4', String(atlas.functions.length), '4']);
+  assert.match(await run("document.querySelector('#bauify-atlas').textContent"), /6 resolved · 2 external · 0 unresolved/);
+  const cycle = atlas.findings.findIndex(f => f.kind === 'cycle');
+  assert.notEqual(cycle, -1, 'the C# fixture projects its file dependency cycle');
+  await run(`document.querySelector('#bauify-atlas [data-finding="${cycle}"]').click()`);
+  assert.equal(await run("document.documentElement.getAttribute('data-bauify-atlas-finding')"), atlas.findings[cycle].id);
+  await run("document.querySelector('#bauify-atlas .atlas-evidence').click()");
+  await until("!document.getElementById('bauify-detail').hidden", 'C# cycle evidence did not open in Classic');
+  assert.match(await run("document.querySelector('#bauify-detail h3').textContent"), /Dependency cycle · 2 files/);
+  assert.match(await run("document.getElementById('bauify-detail').textContent"), /C# source dependency · solid/);
+  assert.ok(await run("!!document.querySelector('#bauify-detail pre')"), 'the C# cycle opens captured source evidence');
+  assert.equal(await run("document.getElementById('bauify-atlas').hidden"), true, 'evidence returns to the diagram-backed Classic view');
+});
+
 test('Code Analysis refuses changed IR and preserves captured source in the current Viewer', {
   skip: chrome ? false : 'Set ARCHIFY_CHROME to run Code Analysis browser coverage.',
 }, async t => {

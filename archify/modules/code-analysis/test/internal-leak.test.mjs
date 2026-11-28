@@ -104,15 +104,17 @@ test('internal-leak: configured entries make bypassing imports a warning and rep
   assert.match(task.title, /one entry point/);
 });
 
-test('internal-leak: test files, vendored folders and Java are not checked', () => {
+test('internal-leak: test files, vendored folders and languages without entry files are not checked', () => {
   const { graph, facts } = setup([
     { from: 'tests/lib.test.ts', to: 'src/lib/a.ts' }, { from: 'tests/lib.test.ts', to: 'src/lib/b.ts' }, { from: 'tests/lib.test.ts', to: 'src/lib/c.ts' },
     { from: 'src/app/m.ts', to: 'src/vendor/x.js' }, { from: 'src/app/m.ts', to: 'src/vendor/y.js' }, { from: 'src/app/m.ts', to: 'src/vendor/z.js' },
   ], { roles: { 'tests/lib.test.ts': 'test' } });
   assert.deepEqual(leaks(evaluate(graph, {}, facts)), []);
-  const java = setup([{ from: 'src/app/A.java', to: 'src/lib/B.java' }, { from: 'src/app/A.java', to: 'src/lib/C.java' }, { from: 'src/app/A.java', to: 'src/lib/D.java' }], { language: 'java' });
-  const out = evaluate(java.graph, {}, java.facts);
-  assert.ok(!out.rules.includes(CODE), 'Java has no entry-file convention, so the rule is listed as not run');
+  for (const language of ['java', 'csharp']) {
+    const structural = setup([{ from: 'src/app/A.java', to: 'src/lib/B.java' }, { from: 'src/app/A.java', to: 'src/lib/C.java' }, { from: 'src/app/A.java', to: 'src/lib/D.java' }], { language });
+    const out = evaluate(structural.graph, {}, structural.facts);
+    assert.ok(!out.rules.includes(CODE), `${language} has no entry-file convention, so the rule is listed as not run`);
+  }
   assert.ok(!evaluate(graph, {}, null).rules.includes(CODE), 'without raw facts the rule does not run');
 });
 

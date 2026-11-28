@@ -1,5 +1,6 @@
 import { cyclicComponents } from './scc.mjs';
 import { partitionEdges, indexPathEdges, shortestCycle } from './cycle-graph.mjs';
+import { isStructuralSourceLanguage, structuralCycleCopy } from './structural-language.mjs';
 // File-level dependency cycles, with conservative load-time risk estimates.
 // Type-only edges are structural facts, not runtime imports. Deferred and
 // conditional execution is not modeled as safe: callers may run at import
@@ -55,18 +56,21 @@ export function run({ graph, facts }) {
   const files = [...new Set(edges.flatMap((e) => [e.from, e.to]))].sort();
   const all = cyclicComponents(files, edges, true);
   const allParts = partitionEdges(all, edges);
-  if (['java', 'rust'].includes(facts.repository.language)) return all.map(scc => {
+  if (isStructuralSourceLanguage(facts.repository.language)) return all.map(scc => {
+    const language = facts.repository.language;
+    const copy = structuralCycleCopy(language);
+    const rust = language === 'rust';
     const internal = allParts.get(scc[0]), pathEdges = indexPathEdges(internal);
     const path = shortestCycle(scc[0], node => [...(pathEdges.get(node)?.keys() || [])].sort());
     return {
-      code, dimension, confidence, severity: facts.repository.language === 'rust' ? 'info' : 'warning',
-      message: `${scc.length} ${facts.repository.language === 'rust' ? 'Rust' : 'Java'} files form a structural dependency cycle: ${path.join(' → ')} → ${path[0]}. ${facts.repository.language === 'rust' ? 'Rust mod/use declarations are compile-time source relationships, not runtime imports or partial initialization.' : 'Imports and type references do not establish class initialization order or runtime failure.'}`,
+      code, dimension, confidence, severity: rust ? 'info' : 'warning',
+      message: `${scc.length} ${copy.name} files form a structural dependency cycle: ${path.join(' → ')} → ${path[0]}. ${copy.fileNote}`,
       subject: { files: scc },
       evidence: {
         kind: 'structural',
         risk: {
           loading: 'not-assessed', coupling: 'present',
-          loadingNote: facts.repository.language === 'rust' ? 'Rust source dependencies do not imply runtime loading order or partial initialization.' : 'Class initialization order and runtime failure were not assessed.',
+          loadingNote: copy.loadingNote,
         },
         path,
         pathImports: path.map((from, i) => {
