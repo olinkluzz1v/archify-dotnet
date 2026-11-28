@@ -5,12 +5,13 @@ import * as goAdapter from './go/index.mjs';
 import * as rustAdapter from './rust/index.mjs';
 import * as cAdapter from './c/index.mjs';
 import * as cppAdapter from './cpp/index.mjs';
+import * as csharpAdapter from './csharp/index.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fail } from './shared/diagnostics.mjs';
 import { JAVA_BUILD_MARKERS } from './shared/files.mjs';
 
-const ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter, cAdapter, cppAdapter];
+const ADAPTERS = [tsAdapter, pyAdapter, javaAdapter, goAdapter, rustAdapter, cAdapter, cppAdapter, csharpAdapter];
 
 export function selectAdapter(root, config, requested) {
   const supported = ADAPTERS.map((a) => a.id);

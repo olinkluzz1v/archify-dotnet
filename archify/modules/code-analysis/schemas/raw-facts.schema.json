@@ -80,7 +80,8 @@
             "go",
             "rust",
             "c",
-            "cpp"
+            "cpp",
+            "csharp"
           ]
         },
         "adapter": {
@@ -1633,6 +1634,112 @@
                 "type": "object"
               }
             }
+          }
+        },
+        {
+          "type": "object",
+          "description": "C# captured source selection, declared project structure and unresolved semantic limits.",
+          "additionalProperties": false,
+          "required": ["language", "sdk", "build", "projects", "looseFiles", "ambiguousOwnership", "declaredReferencesOutsideScope", "projectErrors", "selectedFiles", "excludedFiles", "metadata", "limitations"],
+          "properties": {
+            "language": { "const": "csharp" },
+            "sdk": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["version", "roslyn"],
+              "properties": {
+                "version": { "type": "string", "minLength": 1, "description": "Host runtime description running the helper." },
+                "roslyn": { "type": "string", "minLength": 1, "description": "Microsoft.CodeAnalysis version used for binding." }
+              }
+            },
+            "build": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["helperReused", "compilation"],
+              "properties": {
+                "helperReused": { "type": "boolean", "description": "Whether the compiled helper was reused from cache rather than built in this run." },
+                "compilation": { "const": "per-project-source-only" }
+              }
+            },
+            "projects": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "name", "directory", "files", "references"],
+                "properties": {
+                  "id": { "$ref": "#/$defs/repoPath" },
+                  "name": { "type": "string", "minLength": 1 },
+                  "directory": { "type": "string" },
+                  "files": { "type": "array", "items": { "$ref": "#/$defs/repoPath" } },
+                  "references": { "type": "array", "items": { "$ref": "#/$defs/repoPath" }, "description": "Declared ProjectReference entries resolved to captured project ids; declared structure, not source dependency evidence." }
+                }
+              }
+            },
+            "looseFiles": { "type": "array", "items": { "$ref": "#/$defs/repoPath" }, "description": "Captured sources outside every project directory." },
+            "ambiguousOwnership": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["directory", "projects"],
+                "properties": {
+                  "directory": { "type": "string" },
+                  "projects": { "type": "array", "items": { "$ref": "#/$defs/repoPath" } }
+                }
+              }
+            },
+            "declaredReferencesOutsideScope": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project", "reference"],
+                "properties": {
+                  "project": { "$ref": "#/$defs/repoPath" },
+                  "reference": { "type": "string", "minLength": 1 }
+                }
+              }
+            },
+            "projectErrors": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file", "message"],
+                "properties": {
+                  "file": { "$ref": "#/$defs/repoPath" },
+                  "message": { "type": "string" }
+                }
+              }
+            },
+            "selectedFiles": { "type": "array", "items": { "$ref": "#/$defs/repoPath" } },
+            "excludedFiles": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file", "reason"],
+                "properties": {
+                  "file": { "$ref": "#/$defs/repoPath" },
+                  "reason": { "type": "string" }
+                }
+              }
+            },
+            "metadata": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file", "sourceText", "sha256"],
+                "properties": {
+                  "file": { "$ref": "#/$defs/repoPath" },
+                  "sourceText": { "type": "string" },
+                  "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                }
+              }
+            },
+            "limitations": { "type": "array", "items": { "type": "string" } }
           }
         }
       ]
