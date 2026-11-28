@@ -89,7 +89,7 @@ export function alignDiagram({ ir, graph, map = null, facts = null, findings = [
       incoming,
       fileList: ids.flatMap((id) => (fileIndex.get(id) || []).map((f) => ({ ...f, module: id }))).map((f) => ({ ...f, findings: findingsByFile.get(f.path) || [] })),
       findings: findings.filter((f) => touches(f, set, c.id, filePaths)),
-      indicators: indicators(set, mods, openFindings, uniqueOwner, filePaths),
+      indicators: indicators(set, mods, openFindings, uniqueOwner, filePaths, graph.repository.language),
     };
   });
 
@@ -221,7 +221,7 @@ function touches(f, set, componentId, filePaths) {
 
 // Key indicators shown on the diagram and at the top of the panel. Each one
 // states what was checked and the value found; status is red / amber / blue / green.
-function indicators(set, mods, findings, owner, filePaths) {
+function indicators(set, mods, findings, owner, filePaths, language) {
   if (!mods.length) return { status: 'grey', items: [] };
   // The colour follows the highest reported severity among the cycles here
   // (module-scope and Java cycles are errors, deferred ones warnings, Rust
@@ -237,11 +237,12 @@ function indicators(set, mods, findings, owner, filePaths) {
   const internalOnly = cycles.length > 0 && partners.size === 0;
   const worst = ['error', 'warning', 'info'].find((level) => [...fileCycles, ...cycles].some((f) => f.severity === level));
   const cycleStatus = worst ? { error: 'red', warning: 'amber', info: 'blue' }[worst] : 'green';
-  const rustCycle = structuralFileCycles.some((f) => /^Rust /.test(f.evidence.risk?.loadingNote || ''));
+  const structuralLanguage = language === 'rust' ? 'Rust' : language === 'csharp' ? 'C#' : 'Java';
+  const structuralNote = language === 'rust' ? 'runtime loading order not implied' : language === 'csharp' ? 'type initialization not assessed' : 'class initialization not assessed';
   const cycleValue = eagerFileCycles.length
       ? `module-scope import cycle (${eagerFileCycles.map((f) => f.subject.files.length).join(', ')} files); load-time behavior unverified`
       : structuralFileCycles.length
-        ? `structural ${rustCycle ? 'Rust' : 'Java'} dependency cycle (${structuralFileCycles.map(f => f.subject.files.length).join(', ')} files); ${rustCycle ? 'runtime loading order not implied' : 'class initialization not assessed'}`
+        ? `structural ${structuralLanguage} dependency cycle (${structuralFileCycles.map(f => f.subject.files.length).join(', ')} files); ${structuralNote}`
       : lazyFileCycles.length
         ? `cycle with deferred or conditional imports (${lazyFileCycles.map((f) => f.subject.files.length).join(', ')} files); initialization behavior not proven`
         : cycles.length

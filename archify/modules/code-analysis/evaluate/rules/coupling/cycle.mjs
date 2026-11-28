@@ -1,5 +1,6 @@
 import { cyclicComponents } from './scc.mjs';
 import { partitionEdges, shortestCycle } from './cycle-graph.mjs';
+import { isStructuralSourceLanguage, structuralCycleCopy } from './structural-language.mjs';
 // coupling/cycle — module-level (package / directory) strongly connected
 // components. A module cycle says two directories each need something from
 // the other; it does NOT by itself mean a file imports itself back, which is
@@ -62,8 +63,10 @@ export function run({ graph, facts }) {
     }
     return [...findings.values()].sort((a, b) => JSON.stringify(a.subject).localeCompare(JSON.stringify(b.subject)));
   }
-  const java = ['java', 'rust'].includes(graph.repository?.language);
-  const rust = graph.repository?.language === 'rust';
+  const language = graph.repository?.language;
+  const structural = isStructuralSourceLanguage(language);
+  const rust = language === 'rust';
+  const copy = structuralCycleCopy(language);
   const ids = graph.modules.map((m) => m.id).sort();
   const sccsOf = (edges) => cyclicComponents(ids, edges);
   const all = sccsOf(graph.edges);
@@ -80,7 +83,7 @@ export function run({ graph, facts }) {
     // nested inside it, so a mixed component is never described as safe.
     const eagerSurvives = eagerKey.has(scc.join(' '));
     const lazyEdges = internal.filter(lazyOnly);
-    const kind = java ? 'structural' : eagerSurvives ? 'eager' : 'mixed';
+    const kind = structural ? 'structural' : eagerSurvives ? 'eager' : 'mixed';
     const level = rust ? 'info' : kind === 'mixed' ? 'warning' : severity;
     const pathEdges = eagerSurvives ? internal.filter(isEager) : internal;
     const pathOut = new Map(scc.map((id) => [id, []]));
@@ -89,8 +92,8 @@ export function run({ graph, facts }) {
     const path = shortestCycle(scc[0], node => pathOut.get(node));
     return {
       code, dimension, severity: level, confidence,
-      message: java
-        ? `${scc.length} modules form a structural ${rust ? 'Rust' : 'Java'} dependency cycle: ${path.map(id => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. ${rust ? 'Source references do not establish runtime import order or partial initialization.' : 'Directory grouping does not establish file cycles or class initialization behavior.'}`
+      message: structural
+        ? `${scc.length} modules form a structural ${copy.name} dependency cycle: ${path.map(id => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. ${copy.moduleNote}`
         : eagerSurvives
         ? `${scc.length} modules depend on each other at package level: ${path.map((id) => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. See coupling/import-cycle for whether any file actually cycles.`
         : `${scc.length} modules form a package-level dependency component containing deferred, conditional, or type-only edges: ${path.map((id) => labelOf.get(id)).join(' → ')} → ${labelOf.get(path[0])}. This grouping does not establish initialization behavior; it may also contain module-scope subcycles.`,
@@ -98,7 +101,7 @@ export function run({ graph, facts }) {
       evidence: {
         kind,
         path,
-        edges: internal.map((e) => ({ from: e.from, to: e.to, weight: e.weight, lazy: e.kinds.lazy || 0, ...(!java ? { deferred: !isEager(e) } : {}) })),
+        edges: internal.map((e) => ({ from: e.from, to: e.to, weight: e.weight, lazy: e.kinds.lazy || 0, ...(!structural ? { deferred: !isEager(e) } : {}) })),
         closingLazyImports: lazyEdges.flatMap((e) => e.evidence.map((v) => ({ file: v.file, line: v.line, to: v.to }))).slice(0, 8),
         imports: internal.flatMap((e) => e.evidence.slice(0, 2).map((v) => ({ file: v.file, line: v.line, to: v.to, ...Object.fromEntries(['lazy', 'conditional', 'typeOnly', 'deferred'].filter((flag) => v[flag]).map((flag) => [flag, true])) }))).slice(0, 12),
         totalImports: internal.reduce((n, e) => n + e.weight, 0),
@@ -107,7 +110,7 @@ export function run({ graph, facts }) {
       supportedFixes: [
         'move the shared piece both sides need into a new leaf module',
         'invert one edge by passing the dependency in as a parameter',
-        java ? 'review package boundaries and public APIs before moving types' : 'if one direction is a single import, check whether it is a convenience re-export that can be dropped',
+        structural ? copy.boundaryFix : 'if one direction is a single import, check whether it is a convenience re-export that can be dropped',
       ],
     };
   });

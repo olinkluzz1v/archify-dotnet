@@ -10,7 +10,7 @@ import { outputEntry, withAnalysisOutput, writeCheckOutputs } from '../lib/outpu
 import { baselineCommand, taskCommand } from '../lib/task-command.mjs';
 
 export const USAGE = `Usage:
-  archify code-analysis check <repo-root> [--language ts|py|java|go|rust|c|cpp] [--config file.json]
+  archify code-analysis check <repo-root> [--language ts|py|java|go|rust|c|cpp|csharp] [--config file.json]
                               [--ir architecture.json [--map overlay-map.json]]
                               [--baseline baseline.json] [--compare findings.json] [--out dir]
                               [--fail-on error|warning|info|never] [--new-only]
@@ -213,6 +213,7 @@ async function finishCheck({ root, out, options, irDoc, mapDoc, baselineFile, ex
           excludedRoleCounts: countExcludedRoles(facts.files, graph.excluded?.roles),
         } : {}),
         ...(findings.analysis?.external?.length ? { external: findings.analysis.external } : {}),
+        ...unresolvedCoverage(overview.coverage.unresolved),
         ...(facts.languageScope ? { languageScope: facts.languageScope } : {}),
         otherLanguages: overview.coverage.otherLanguages,
       },
@@ -253,6 +254,41 @@ function openRuleCounts(findings) {
 const CLI = fileURLToPath(new URL('../../../bin/archify.mjs', import.meta.url));
 const TERMINAL_CONTROLS = /[\u0000-\u001f\u007f-\u009f]/g;
 
+function unresolvedCoverage(unresolved) {
+  return Object.values(unresolved || {}).some(Boolean) ? { unresolved } : {};
+}
+
+function csharpScopeLines(scope, coverage) {
+  return [
+    `  C#: ${scope.projects.length} projects · ${scope.selectedFiles.length} source files · ${scope.sdk.version} · Roslyn ${scope.sdk.roslyn}`,
+    `  Not analyzed: ${scope.excludedFiles.length} excluded C# files · ${coverage.unresolved?.external || 0} external type references`,
+    '  Compiler-bound type references only; inspect coverage.languageScope for project ownership, metadata and limitations.',
+  ];
+}
+
+function languageScopeLines(coverage) {
+  const scope = coverage?.languageScope;
+  if (!scope) return [];
+  if (['c', 'cpp'].includes(scope.language)) return [
+    `  Compilation database: ${scope.build.units.length} translation units · ${scope.excludedFiles.length} source files without commands · ${coverage.parseErrors.length} parse failures`,
+    '  Active includes, source definitions and bounded same-unit calls; inspect coverage.languageScope for configuration and exclusions.',
+  ];
+  if (scope.language === 'go') {
+    const lines = [`  Go module: ${scope.module} · ${scope.build.goos}/${scope.build.goarch} · cgo disabled · tests ${scope.build.tests ? 'included' : 'excluded'} · tags ${scope.build.tags.join(', ') || '(none)'}`];
+    if (scope.standardLibrary) lines.push(`  SDK standard types: ${scope.standardLibrary.mode === 'disabled' ? 'disabled' : `${scope.standardLibrary.packages.length} compiler exports read; SDK source not analyzed`}`);
+    lines.push(`  Not analyzed: ${scope.excludedFiles.length} excluded Go files; external types not loaded: ${scope.typing.externalPackagesNotLoaded.length}; source typing errors: ${scope.typing.errorCount}`);
+    lines.push('  Source bindings only; read coverage.languageScope/raw-facts.json for exclusions and incomplete typing.');
+    return lines;
+  }
+  if (scope.language === 'rust') return [
+    `  Rust: ${scope.crates.length} Cargo targets · ${scope.selectedFiles.length} source files · tests ${scope.build.tests ? 'included' : 'excluded'} · build scripts/proc macros disabled`,
+    `  Not analyzed: ${scope.excludedFiles.length} Rust files; opaque macros ${scope.opaqueMacros.length}; missing modules ${scope.missingModules.length}`,
+    '  Source profile only; inspect coverage.languageScope for cfg/features, omissions and unknown dispatch.',
+  ];
+  if (scope.language === 'csharp') return csharpScopeLines(scope, coverage);
+  return [];
+}
+
 export function formatText(r) {
   if (r.action === 'accept-finding' || r.action === 'revoke-finding') return [
     `${r.action === 'accept-finding' ? 'Accepted' : 'Revoked acceptance for'} ${r.id}`,
@@ -266,25 +302,8 @@ export function formatText(r) {
   const c = r.counts;
   lines.push(`Code analysis: ${r.verdict} — ${c.findings} finding${c.findings === 1 ? '' : 's'} (${c.error} error, ${c.warning} warning, ${c.info} info open; ${c.accepted} accepted)`);
   if (c.acceptedErrors) lines.push(`  ${c.acceptedErrors} accepted error${c.acceptedErrors === 1 ? ' is' : 's are'} still present: the baseline keeps ${c.acceptedErrors === 1 ? 'it' : 'them'} from failing this run, the finding${c.acceptedErrors === 1 ? '' : 's'} remain${c.acceptedErrors === 1 ? 's' : ''}.`);
-  lines.push(`  ${({ py: 'Python', ts: 'JS/TS', java: 'Java', go: 'Go', rust: 'Rust', c: 'C', cpp: 'C++' })[r.language] || r.language} · ${r.files} files · rules: ${r.rules.join(', ')}`);
-  if (['c', 'cpp'].includes(r.coverage?.languageScope?.language)) {
-    const scope = r.coverage.languageScope;
-    lines.push(`  Compilation database: ${scope.build.units.length} translation units · ${scope.excludedFiles.length} source files without commands · ${r.coverage.parseErrors.length} parse failures`);
-    lines.push('  Active includes, source definitions and bounded same-unit calls; inspect coverage.languageScope for configuration and exclusions.');
-  }
-  if (r.coverage?.languageScope?.language === 'go') {
-    const scope = r.coverage.languageScope;
-    lines.push(`  Go module: ${scope.module} · ${scope.build.goos}/${scope.build.goarch} · cgo disabled · tests ${scope.build.tests ? 'included' : 'excluded'} · tags ${scope.build.tags.join(', ') || '(none)'}`);
-    if (scope.standardLibrary) lines.push(`  SDK standard types: ${scope.standardLibrary.mode === 'disabled' ? 'disabled' : `${scope.standardLibrary.packages.length} compiler exports read; SDK source not analyzed`}`);
-    lines.push(`  Not analyzed: ${scope.excludedFiles.length} excluded Go files; external types not loaded: ${scope.typing.externalPackagesNotLoaded.length}; source typing errors: ${scope.typing.errorCount}`);
-    lines.push('  Source bindings only; read coverage.languageScope/raw-facts.json for exclusions and incomplete typing.');
-  }
-  if (r.coverage?.languageScope?.language === 'rust') {
-    const scope = r.coverage.languageScope;
-    lines.push(`  Rust: ${scope.crates.length} Cargo targets · ${scope.selectedFiles.length} source files · tests ${scope.build.tests ? 'included' : 'excluded'} · build scripts/proc macros disabled`);
-    lines.push(`  Not analyzed: ${scope.excludedFiles.length} Rust files; opaque macros ${scope.opaqueMacros.length}; missing modules ${scope.missingModules.length}`);
-    lines.push('  Source profile only; inspect coverage.languageScope for cfg/features, omissions and unknown dispatch.');
-  }
+  lines.push(`  ${({ py: 'Python', ts: 'JS/TS', java: 'Java', csharp: 'C#', go: 'Go', rust: 'Rust', c: 'C', cpp: 'C++' })[r.language] || r.language} · ${r.files} files · rules: ${r.rules.join(', ')}`);
+  lines.push(...languageScopeLines(r.coverage));
   const uncovered = r.coverage || { parseErrors: [], otherLanguages: [] };
   if (uncovered.analyzedFiles !== undefined) {
     const scope = `  Graph/rule scope: ${uncovered.analyzedFiles} source file${uncovered.analyzedFiles === 1 ? '' : 's'} analyzed`;

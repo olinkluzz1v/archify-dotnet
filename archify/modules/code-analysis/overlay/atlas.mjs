@@ -49,11 +49,20 @@ function fileModuleOf(graph) {
   };
 }
 
-function title(f, labelOf) {
+const IMPORT_CYCLE_TITLE = {
+  c: 'Import cycle', cpp: 'Import cycle', csharp: 'Dependency cycle', go: 'Import cycle',
+  java: 'Import cycle', py: 'Import cycle', rust: 'Import cycle', ts: 'Import cycle',
+};
+
+function importCycleTitle(language, files) {
+  return `${IMPORT_CYCLE_TITLE[language] || 'Import cycle'} · ${files} files`;
+}
+
+function title(f, labelOf, language) {
   const s = f.subject || {};
   if (f.external) return `${f.external.tool}${f.external.ruleId ? ` / ${f.external.ruleId}` : ''} · ${f.message}`;
   if (f.code === 'complexity/function' && s.function) return s.function + (s.function.endsWith(')') ? '' : '()');
-  if (f.code === 'coupling/import-cycle' && s.files) return `Import cycle · ${s.files.length} files`;
+  if (f.code === 'coupling/import-cycle' && s.files) return importCycleTitle(language, s.files.length);
   if (f.code === 'coupling/cycle' && s.modules) return `Module cycle · ${s.modules.length} modules`;
   if (f.code === 'coupling/hub' && s.module) return `Hub · ${labelOf(s.module)}`;
   if (f.code === 'coupling/concentration') return s.file ? `Large file · ${s.file.split('/').pop()}` : `Concentration · ${labelOf(s.module)}`;
@@ -103,7 +112,7 @@ export function buildAtlas({ graph, facts, findings = [], review = null }) {
   const functionFinding = new Map();
   for (const f of findings) {
     const s = f.subject || {};
-    const entry = { id: f.id, code: f.code, severity: f.severity, title: title(f, labelOf), accepted: accepted.has(f.id) };
+    const entry = { id: f.id, code: f.code, severity: f.severity, title: title(f, labelOf, facts.repository.language), accepted: accepted.has(f.id) };
     if (f.external) {
       const paths = [...new Set([s.file, ...(f.external.locations || []).map(location => location.file)].filter(file => fileIndex.has(file)))];
       entry.kind = paths.length ? 'file' : 'other';
@@ -157,7 +166,7 @@ export function buildAtlas({ graph, facts, findings = [], review = null }) {
 
   const unresolved = facts.unresolved || graph.unresolved || {};
   return {
-    language: facts.repository?.language ?? null,
+    language: facts.repository.language ?? null,
     measured: Array.isArray(facts.functions),
     modules: modules.map((m, i) => ({ id: m.id, label: labels[i], path: m.path, fanIn: m.fanIn, fanOut: m.fanOut })),
     files: files.map((f) => [f.path, f.module, f.loc]),
@@ -171,7 +180,7 @@ export function buildAtlas({ graph, facts, findings = [], review = null }) {
       unknown: (unresolved.unknown || 0) + (unresolved.opaque || 0),
       outside: unresolved.outside || 0,
       parseErrors: (facts.parse_errors || []).length,
-      ...(['c', 'cpp'].includes(facts.repository?.language) ? { notCompiled: facts.languageScope?.excludedFiles?.length || 0 } : {}),
+      ...(['c', 'cpp'].includes(facts.repository.language) ? { notCompiled: facts.languageScope?.excludedFiles?.length || 0 } : {}),
       excluded: graph.excluded?.files || 0,
     },
   };

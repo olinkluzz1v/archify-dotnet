@@ -34,15 +34,7 @@ export function buildModuleGraph(facts, config = {}) {
     }
   }
 
-  let goKeys = facts.repository.language === 'go' && options.packageBoundaries && config.modules?.depth === undefined
-    ? new Map((facts.languageScope?.packages || []).flatMap(pkg => pkg.files.map(file => [file, pkg.path]))) : null;
-  if (facts.repository.language === 'rust' && options.packageBoundaries && config.modules?.depth === undefined) {
-    const owners = new Map();
-    for (const crate of facts.languageScope?.crates || []) for (const file of crate.files) {
-      const keys = owners.get(file) || new Set(); keys.add(`rust:${crate.id}`); owners.set(file, keys);
-    }
-    goKeys = new Map([...owners].map(([file, keys]) => [file, keys.size === 1 ? [...keys][0] : `rust-shared-source:${file}`]));
-  }
+  const goKeys = languageOwnedKeys(facts, options, config);
   const fileModule = new Map();
   const modules = new Map();
   let excludedFiles = 0;
@@ -77,7 +69,7 @@ export function buildModuleGraph(facts, config = {}) {
     edge.kinds[imp.kind] = (edge.kinds[imp.kind] || 0) + 1;
     if (imp.lazy) edge.kinds.lazy = (edge.kinds.lazy || 0) + 1;
     for (const flag of ['typeOnly', 'conditional', 'implicit']) if (imp[flag]) edge.kinds[flag] = (edge.kinds[flag] || 0) + 1;
-    if (!['java', 'rust', 'c', 'cpp'].includes(facts.repository.language) && !imp.lazy && !imp.typeOnly && !imp.conditional && !(facts.repository.language === 'ts' && imp.kind === 'dynamic')) edge.kinds.eager = (edge.kinds.eager || 0) + 1;
+    if (!['java', 'rust', 'c', 'cpp', 'csharp'].includes(facts.repository.language) && !imp.lazy && !imp.typeOnly && !imp.conditional && !(facts.repository.language === 'ts' && imp.kind === 'dynamic')) edge.kinds.eager = (edge.kinds.eager || 0) + 1;
     if (edge.evidence.length < 5) edge.evidence.push({ file: imp.from, line: imp.line, to: imp.to, ...(imp.contexts ? { contexts: imp.contexts } : {}), ...Object.fromEntries(['lazy', 'typeOnly', 'conditional', 'implicit'].filter((flag) => imp[flag]).map((flag) => [flag, true])), ...(facts.repository.language === 'ts' && imp.kind === 'dynamic' ? { deferred: true } : {}) });
     incoming.set(imp.to, (incoming.get(imp.to) || 0) + 1);
   }
@@ -164,6 +156,52 @@ function javaModules(paths, markers) {
   if (roots.size) for (const [root, files] of roots) split(root, files);
   else split('', nested);
   return { strategy: 'packages', keys };
+}
+
+function goModuleKeys(facts) {
+  return new Map((facts.languageScope?.packages || []).flatMap((pkg) => pkg.files.map((file) => [file, pkg.path])));
+}
+
+function rustModuleKeys(facts) {
+  const owners = new Map();
+  for (const crate of facts.languageScope?.crates || []) {
+    for (const file of crate.files) {
+      const keys = owners.get(file) || new Set();
+      keys.add(`rust:${crate.id}`);
+      owners.set(file, keys);
+    }
+  }
+  return new Map([...owners].map(([file, keys]) => [file, keys.size === 1 ? [...keys][0] : `rust-shared-source:${file}`]));
+}
+
+function languageOwnedKeys(facts, options, config) {
+  if (!options.packageBoundaries) return null;
+  if (config.modules?.depth !== undefined) return null;
+  if (facts.repository.language === 'go') return goModuleKeys(facts);
+  if (facts.repository.language === 'rust') return rustModuleKeys(facts);
+  if (facts.repository.language === 'csharp') return csharpModuleKeys(facts);
+  return null;
+}
+
+function csharpFileKey(base, file) {
+  const relative = base && file.startsWith(`${base}/`) ? file.slice(base.length + 1) : file;
+  const firstChild = relative.includes('/') ? relative.split('/')[0] : null;
+  if (!firstChild) return base;
+  return [base, firstChild].filter(Boolean).join('/');
+}
+
+// C# modules are the owning project's first-level feature directories: a
+// project reference graph is acyclic in any compiling solution, so the
+// coupling and cycle questions worth answering live inside projects, where
+// feature folders are the real boundaries. Files at the project root form
+// the project's own module; loose sources use the directory policy.
+function csharpModuleKeys(facts) {
+  const keys = new Map();
+  for (const project of facts.languageScope?.projects || []) {
+    const base = project.directory === '.' ? '' : project.directory;
+    for (const file of project.files) keys.set(file, csharpFileKey(base, file));
+  }
+  return keys;
 }
 
 function moduleKey(filePath, groupMatchers, packageDirs, depth, javaKeys) {

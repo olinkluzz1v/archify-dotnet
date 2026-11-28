@@ -261,6 +261,71 @@ test('analysis: the delivered page is read, never rewritten; the analysis page a
   assert.throws(() => analyzeRepository({ root: fixture, ir: irPath, html: clash, out, language: 'py' }), (e) => e instanceof DiagnosticError && e.diagnostics[0].code === 'cli/out-invalid');
 });
 
+test('analysis: csharp facts map authored components and project the same evidence into the analysis page and Atlas', { skip: ARCHIFY_AVAILABLE ? false : 'needs an Archify checkout' }, () => {
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-csharp-analysis-'));
+  const fixture = path.join(out, 'repo');
+  fs.cpSync(path.join(BAUIFY_ROOT, 'test', 'fixtures', 'csharp-basic'), fixture, { recursive: true });
+  const git = (args) => {
+    const result = spawnSync('git', ['-C', fixture, ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git(['init']);
+  git(['remote', 'add', 'origin', 'https://github.com/archify-tests/csharp-basic.git']);
+  git(['add', '.']);
+  git(['-c', 'user.name=Archify Test', '-c', 'user.email=archify-test@example.invalid', 'commit', '-m', 'fixture']);
+  const revision = git(['rev-parse', 'HEAD']);
+  const irPath = path.join(out, 'csharp.architecture.json');
+  fs.writeFileSync(irPath, JSON.stringify({
+    schema_version: 1, diagram_type: 'architecture', meta: { title: 'csharp-basic', output: 'architecture.html', quality_profile: 'standard', repository: { url: 'https://github.com/archify-tests/csharp-basic.git', revision } },
+    components: [
+      { id: 'web', type: 'backend', label: 'Web', pos: [40, 40], size: [170, 64], sources: [{ path: 'src/App/Web/HomeController.cs' }] },
+      { id: 'services', type: 'backend', label: 'Services', pos: [300, 40], size: [170, 64], sources: [{ path: 'src/App/Services/TimesheetService.cs' }] },
+      { id: 'data', type: 'database', label: 'Data', pos: [560, 40], size: [170, 64], sources: [{ path: 'src/App/Data/Stores.cs' }] },
+      { id: 'core', type: 'backend', label: 'Core', pos: [820, 40], size: [170, 64], sources: [{ path: 'src/Core/Clock.cs' }] },
+    ],
+    connections: [
+      { from: 'web', to: 'services', label: 'uses' },
+      { from: 'web', to: 'core', label: 'uses' },
+      { from: 'services', to: 'data', label: 'uses' },
+      { from: 'data', to: 'services', label: 'uses' },
+    ],
+  }));
+  const delivered = path.join(out, 'architecture.html');
+  const deliver = spawnSync(process.execPath, [path.join(ARCHIFY_PACKAGE, 'bin', 'archify.mjs'), 'deliver', 'architecture', irPath, delivered, '--quality', 'standard', '--repo-root', fixture, '--json'], { encoding: 'utf8' });
+  assert.equal(deliver.status, 0, deliver.stderr || deliver.stdout);
+  const before = fs.readFileSync(delivered, 'utf8');
+  const receipt = analyzeRepository({ root: fixture, ir: irPath, html: delivered, out: path.join(out, 'analysis'), language: 'csharp' });
+  assert.equal(receipt.status, 'ok');
+  assert.equal(fs.readFileSync(delivered, 'utf8'), before, 'the delivered artifact is untouched');
+  assert.equal(receipt.overlay.components, 4);
+  assert.equal(receipt.overlay.mapped, 4);
+  const html = fs.readFileSync(path.join(out, 'analysis', 'repo.analysis.html'), 'utf8');
+  const payload = payloadOf(html);
+  const componentModules = Object.fromEntries(payload.components.map((c) => [c.id, c.modules.map((m) => m.id)]));
+  assert.deepEqual(componentModules, {
+    web: ['src-app-web'], services: ['src-app-services'], data: ['src-app-data'], core: ['src-core'],
+  });
+  assert.equal(payload.overview.coverage.language, 'csharp');
+  assert.equal(payload.overview.coverage.unresolved.external, 2);
+  assert.equal(payload.overview.coverage.unresolved.external, JSON.parse(fs.readFileSync(path.join(out, 'analysis', 'overview.json'), 'utf8')).coverage.unresolved.external);
+  const moduleCycle = payload.findings.find((f) => f.code === 'coupling/cycle');
+  const fileCycle = payload.findings.find((f) => f.code === 'coupling/import-cycle');
+  assert.equal(moduleCycle.evidence.kind, 'structural');
+  assert.match(moduleCycle.message, /structural C# dependency cycle/);
+  assert.equal(fileCycle.evidence.kind, 'structural');
+  assert.match(fileCycle.message, /C# files form a structural dependency cycle/);
+  assert.deepEqual(fileCycle.componentIds.slice().sort(), ['data', 'services']);
+  assert.deepEqual(moduleCycle.componentIds.slice().sort(), ['data', 'services']);
+  assert.ok(payload.snippets['src/App/Data/Stores.cs'].lines.some((line) => line.includes('TimesheetService')));
+  const atlas = JSON.parse(html.match(/<script type="application\/json" id="bauify-atlas-data">([\s\S]*?)<\/script>/)[1]);
+  assert.equal(atlas.language, 'csharp');
+  assert.equal(atlas.files.length, 5);
+  assert.equal(atlas.coverage.external, 2);
+  assert.ok(atlas.functions.some((fn) => fn[1] === 'App.Web.HomeController.Complex'));
+  assert.ok(atlas.findings.some((f) => f.id === fileCycle.id && f.kind === 'cycle'));
+});
+
 test('overlay: embedded JSON stays inside its script element whatever the source text holds', () => {
   const hostile = { lines: ['const t = "<!--<script>";', '</script><script>alert(1)</script>', 'x\u2028y'] };
   const json = scriptSafeJson(hostile);

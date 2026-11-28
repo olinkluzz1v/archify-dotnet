@@ -9,6 +9,9 @@ import { buildAtlas, moduleLabels } from '../overlay/atlas.mjs';
 import { buildOverlay } from '../overlay/inject.mjs';
 import { copySource, SOURCE } from './task-fixtures.mjs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CSHARP_FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'csharp-basic');
 
 function analyze(t) {
   const dir = copySource();
@@ -138,4 +141,25 @@ test('atlas: an internal-imports finding draws its cited imports and marks its m
   assert.deepEqual(entry.edges.map(([a, b]) => `${paths[a]}>${paths[b]}`), cited.map((i) => `${i.from}>${i.to}`));
   assert.deepEqual(entry.entries.map((i) => paths[i]), [entryFile], 'entry files outside the atlas are dropped');
   assert.match(entry.title, /^Internal imports · /);
+});
+
+test('atlas: csharp facts project files, dependencies, functions, coverage and structural cycles', () => {
+  const config = loadConfig();
+  const { facts } = extractFacts(CSHARP_FIXTURE, { language: 'csharp', config });
+  const graph = buildGraph(facts, config);
+  const findings = evaluateGraph(graph, config, facts).diagnostics;
+  const atlas = buildAtlas({ graph, facts, findings });
+  const paths = atlas.files.map((f) => f[0]);
+  assert.equal(atlas.language, 'csharp');
+  assert.equal(atlas.files.length, facts.files.length);
+  assert.ok(atlas.edges.some(([a, b]) => `${paths[a]}>${paths[b]}` === 'src/App/Services/TimesheetService.cs>src/App/Data/Stores.cs'));
+  assert.ok(atlas.edges.some(([a, b]) => `${paths[a]}>${paths[b]}` === 'src/App/Data/Stores.cs>src/App/Services/TimesheetService.cs'));
+  assert.ok(atlas.functions.some((fn) => fn[1] === 'App.Web.HomeController.Complex' && paths[fn[0]] === 'src/App/Web/HomeController.cs'));
+  assert.equal(atlas.coverage.records, facts.imports.length);
+  assert.equal(atlas.coverage.external, facts.unresolved.external);
+  const fileCycle = findings.find((f) => f.code === 'coupling/import-cycle');
+  const projected = atlas.findings.find((f) => f.id === fileCycle.id);
+  assert.equal(fileCycle.evidence.kind, 'structural');
+  assert.equal(projected.kind, 'cycle');
+  assert.equal(projected.title, 'Dependency cycle · 2 files');
 });
