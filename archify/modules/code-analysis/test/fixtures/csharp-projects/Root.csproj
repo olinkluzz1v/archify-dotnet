@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup Condition="'$(Configuration)'=='Debug'">
+    <ProjectReference Include="Sub\Sub.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Outside\Outside.csproj" />
+    <ProjectReference Include="Sub\*.csproj" />
+    <ProjectReference Include="$(References)\Other.csproj" />
+  </ItemGroup>
+</Project>

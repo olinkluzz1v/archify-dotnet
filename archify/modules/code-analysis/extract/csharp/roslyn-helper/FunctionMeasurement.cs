@@ -21,17 +21,33 @@ namespace Archify.RoslynHelper;
 // body. An else-if stays at its if's depth, a catch at its try's depth.
 //
 // What is a function: methods, constructors, destructors, operators, accessors,
-// and local functions, each with a body or expression body. Lambdas fold into
-// the containing function (like JS anonymous callbacks). Top-level statements
-// measure as one synthesized function per file. Lambdas in field or property
-// initializers are not measured in this revision.
+// expression-bodied properties and indexers, and local functions, each with a
+// body or expression body. Lambdas fold into the containing function (like JS
+// anonymous callbacks). Top-level statements measure as one synthesized
+// function per file. Lambdas in field or auto-property initializers are not
+// measured in this revision.
 public static class FunctionMeasurement
 {
-    public static List<FunctionOutput> Measure(string path, SyntaxNode root, SourceText text)
+    public static List<FunctionOutput> Measure(SyntaxNode root, SourceText text)
     {
         var collector = new Collector(text);
         collector.Visit(root);
         return collector.Functions.OrderBy(f => f.Line).ThenBy(f => f.Qualname, StringComparer.Ordinal).ToList();
+    }
+
+    private sealed class MeasurementTarget
+    {
+        public required SyntaxNode Node { get; init; }
+        public required string Name { get; init; }
+        public string Prefix { get; set; } = "";
+        public string? Kind { get; init; }
+        public TextSpan? Span { get; init; }
+        public BlockSyntax? Body { get; init; }
+        public ArrowExpressionClauseSyntax? ExpressionBody { get; init; }
+        public string Qualname => Prefix + Name;
+        public string LocalPrefix => Qualname + ".<locals>.";
+        public string OutputKind => Kind ?? Node.Kind().ToString();
+        public TextSpan OutputSpan => Span ?? Node.Span;
     }
 
     private sealed class Collector
@@ -47,50 +63,94 @@ public static class FunctionMeasurement
 
         private void Walk(SyntaxNode node, string prefix)
         {
-            var childPrefix = prefix;
-            switch (node)
+            var target = TargetFor(node);
+            if (target != null)
             {
-                case BaseNamespaceDeclarationSyntax ns:
-                    childPrefix = prefix + ns.Name + ".";
-                    break;
-                case BaseTypeDeclarationSyntax type when !string.IsNullOrEmpty(type.Identifier.ValueText):
-                    childPrefix = prefix + type.Identifier.ValueText + ".";
-                    break;
-                case MethodDeclarationSyntax method when HasImplementation(method.Body, method.ExpressionBody):
-                    Measure(method, prefix, method.Identifier.ValueText, method.Body, method.ExpressionBody, method);
-                    childPrefix = prefix + method.Identifier.ValueText + ".<locals>.";
-                    break;
-                case ConstructorDeclarationSyntax ctor:
-                    Measure(ctor, prefix, ctor.Identifier.ValueText, ctor.Body, ctor.ExpressionBody, ctor);
-                    childPrefix = prefix + ctor.Identifier.ValueText + ".<locals>.";
-                    break;
-                case DestructorDeclarationSyntax dtor:
-                    Measure(dtor, prefix, "~" + dtor.Identifier.ValueText, dtor.Body, dtor.ExpressionBody, dtor);
-                    break;
-                case OperatorDeclarationSyntax op:
-                    Measure(op, prefix, "operator " + op.OperatorToken.ValueText, op.Body, op.ExpressionBody, op);
-                    break;
-                case ConversionOperatorDeclarationSyntax conv:
-                    Measure(conv, prefix, conv.ImplicitOrExplicitKeyword.ValueText + " operator " + conv.Type, conv.Body, conv.ExpressionBody, conv);
-                    break;
-                case AccessorDeclarationSyntax accessor:
-                    MeasureAccessor(accessor, prefix);
-                    return; // accessor bodies cannot nest further measurable functions except local functions
-                case LocalFunctionStatementSyntax local:
-                    Measure(local, prefix, local.Identifier.ValueText, local.Body, local.ExpressionBody, local);
-                    childPrefix = prefix + local.Identifier.ValueText + ".<locals>.";
-                    break;
-                case CompilationUnitSyntax unit when unit.Members.OfType<GlobalStatementSyntax>().Any():
-                    MeasureTopLevel(unit, text);
-                    break;
+                target.Prefix = prefix;
+                Measure(target);
             }
+            if (node is CompilationUnitSyntax unit) MeasureTopLevel(unit);
+            var childPrefix = target?.LocalPrefix ?? ScopePrefix(node, prefix);
             foreach (var child in node.ChildNodes())
                 Walk(child, childPrefix);
         }
 
-        private void MeasureAccessor(AccessorDeclarationSyntax accessor, string prefix)
+        private static string ScopePrefix(SyntaxNode node, string prefix)
         {
-            if (!HasImplementation(accessor.Body, accessor.ExpressionBody)) return;
+            if (node is BaseNamespaceDeclarationSyntax ns)
+                return prefix + ns.Name + ".";
+            if (node is BaseTypeDeclarationSyntax type && !string.IsNullOrEmpty(type.Identifier.ValueText))
+                return prefix + type.Identifier.ValueText + ".";
+            return prefix;
+        }
+
+        private static MeasurementTarget? TargetFor(SyntaxNode node)
+        {
+            return MethodTarget(node)
+                ?? ConstructorTarget(node)
+                ?? DestructorTarget(node)
+                ?? OperatorTarget(node)
+                ?? ConversionTarget(node)
+                ?? AccessorTarget(node)
+                ?? PropertyTarget(node)
+                ?? LocalFunctionTarget(node);
+        }
+
+        private static MeasurementTarget? MethodTarget(SyntaxNode node)
+        {
+            if (node is not MethodDeclarationSyntax method || !Implemented(method)) return null;
+            return MethodMeasurement(method, method.Identifier.ValueText);
+        }
+
+        private static MeasurementTarget? ConstructorTarget(SyntaxNode node)
+        {
+            if (node is not ConstructorDeclarationSyntax ctor || !Implemented(ctor)) return null;
+            return MethodMeasurement(ctor, ctor.Identifier.ValueText);
+        }
+
+        private static MeasurementTarget? DestructorTarget(SyntaxNode node)
+        {
+            if (node is not DestructorDeclarationSyntax dtor || !Implemented(dtor)) return null;
+            return MethodMeasurement(dtor, "~" + dtor.Identifier.ValueText);
+        }
+
+        private static MeasurementTarget? OperatorTarget(SyntaxNode node)
+        {
+            if (node is not OperatorDeclarationSyntax op || !Implemented(op)) return null;
+            return MethodMeasurement(op, "operator " + op.OperatorToken.ValueText);
+        }
+
+        private static MeasurementTarget? ConversionTarget(SyntaxNode node)
+        {
+            if (node is not ConversionOperatorDeclarationSyntax conv || !Implemented(conv)) return null;
+            return MethodMeasurement(conv, conv.ImplicitOrExplicitKeyword.ValueText + " operator " + conv.Type);
+        }
+
+        private static MeasurementTarget MethodMeasurement(BaseMethodDeclarationSyntax node, string name)
+        {
+            return new MeasurementTarget
+            {
+                Node = node,
+                Name = name,
+                Body = node.Body,
+                ExpressionBody = node.ExpressionBody,
+            };
+        }
+
+        private static MeasurementTarget? AccessorTarget(SyntaxNode node)
+        {
+            if (node is not AccessorDeclarationSyntax accessor || !Implemented(accessor)) return null;
+            return new MeasurementTarget
+            {
+                Node = accessor,
+                Name = AccessorName(accessor),
+                Body = accessor.Body,
+                ExpressionBody = accessor.ExpressionBody,
+            };
+        }
+
+        private static string AccessorName(AccessorDeclarationSyntax accessor)
+        {
             var owner = accessor.FirstAncestorOrSelf<BasePropertyDeclarationSyntax>();
             var ownerName = owner switch
             {
@@ -99,39 +159,85 @@ public static class FunctionMeasurement
                 EventDeclarationSyntax evt => evt.Identifier.ValueText,
                 _ => "accessor",
             };
-            var name = ownerName + "." + accessor.Keyword.ValueText;
-            Measure(accessor, prefix, name, accessor.Body, accessor.ExpressionBody, accessor);
-            foreach (var child in accessor.ChildNodes().OfType<LocalFunctionStatementSyntax>())
-                Walk(child, prefix + name + ".<locals>.");
+            return ownerName + "." + accessor.Keyword.ValueText;
         }
 
-        private void MeasureTopLevel(CompilationUnitSyntax unit, SourceText text)
+        private static MeasurementTarget? PropertyTarget(SyntaxNode node)
+        {
+            if (node is PropertyDeclarationSyntax property && property.ExpressionBody != null)
+                return ExpressionPropertyMeasurement(property, property.Identifier.ValueText, property.ExpressionBody);
+            if (node is IndexerDeclarationSyntax indexer && indexer.ExpressionBody != null)
+                return ExpressionPropertyMeasurement(indexer, "this", indexer.ExpressionBody);
+            return null;
+        }
+
+        private static MeasurementTarget ExpressionPropertyMeasurement(
+            SyntaxNode node, string ownerName, ArrowExpressionClauseSyntax expressionBody)
+        {
+            return new MeasurementTarget
+            {
+                Node = node,
+                Name = ownerName + ".get",
+                ExpressionBody = expressionBody,
+            };
+        }
+
+        private static MeasurementTarget? LocalFunctionTarget(SyntaxNode node)
+        {
+            if (node is not LocalFunctionStatementSyntax local || !Implemented(local)) return null;
+            return new MeasurementTarget
+            {
+                Node = local,
+                Name = local.Identifier.ValueText,
+                Body = local.Body,
+                ExpressionBody = local.ExpressionBody,
+            };
+        }
+
+        private static bool Implemented(BaseMethodDeclarationSyntax node)
+            => node.Body != null || node.ExpressionBody != null;
+
+        private static bool Implemented(AccessorDeclarationSyntax node)
+            => node.Body != null || node.ExpressionBody != null;
+
+        private static bool Implemented(LocalFunctionStatementSyntax node)
+            => node.Body != null || node.ExpressionBody != null;
+
+        private void MeasureTopLevel(CompilationUnitSyntax unit)
         {
             var globals = unit.Members.OfType<GlobalStatementSyntax>().ToList();
             if (globals.Count == 0) return;
             var span = TextSpan.FromBounds(globals.First().Span.Start, globals.Last().Span.End);
             var counter = new Counter();
-            foreach (var statement in globals) counter.VisitForMeasurement(statement, insideNestedLocalFunction: false);
-            functions.Add(BuildOutput("<top-level>", "<top-level>", "TopLevelStatements", span, text, counter));
+            foreach (var statement in globals) counter.VisitForMeasurement(statement);
+            var target = new MeasurementTarget
+            {
+                Node = unit,
+                Prefix = "",
+                Name = "<top-level>",
+                Kind = "TopLevelStatements",
+                Span = span,
+            };
+            functions.Add(BuildOutput(target, counter));
         }
 
-        private void Measure(SyntaxNode node, string prefix, string name, BlockSyntax? body, ArrowExpressionClauseSyntax? expressionBody, SyntaxNode whole)
+        private void Measure(MeasurementTarget target)
         {
             var counter = new Counter();
-            if (body != null) counter.VisitForMeasurement(body, insideNestedLocalFunction: false);
-            if (expressionBody != null) counter.VisitForMeasurement(expressionBody, insideNestedLocalFunction: false);
-            functions.Add(BuildOutput(name, prefix + name, node.Kind().ToString(), whole.Span, text, counter));
+            if (target.Body != null) counter.VisitForMeasurement(target.Body);
+            if (target.ExpressionBody != null) counter.VisitForMeasurement(target.ExpressionBody);
+            functions.Add(BuildOutput(target, counter));
         }
 
-        private FunctionOutput BuildOutput(string name, string qualname, string kind, TextSpan span, SourceText text, Counter counter)
+        private FunctionOutput BuildOutput(MeasurementTarget target, Counter counter)
         {
-            var lineSpan = text.Lines.GetLinePositionSpan(span);
+            var lineSpan = text.Lines.GetLinePositionSpan(target.OutputSpan);
             var startLine = lineSpan.Start.Line + 1;
             return new FunctionOutput
             {
-                Name = name,
-                Qualname = qualname,
-                SyntaxKind = kind,
+                Name = target.Name,
+                Qualname = target.Qualname,
+                SyntaxKind = target.OutputKind,
                 Line = startLine,
                 Column = lineSpan.Start.Character + 1,
                 EndLine = lineSpan.End.Line + 1,
@@ -143,9 +249,6 @@ public static class FunctionMeasurement
                 DeepestLine = counter.DeepestNesting == 0 ? startLine : counter.DeepestLine + 1,
             };
         }
-
-        private static bool HasImplementation(BlockSyntax? body, ArrowExpressionClauseSyntax? expressionBody)
-            => body != null || expressionBody != null;
     }
 
     // Walks one function body counting branch points and nesting depth. Nested
@@ -154,85 +257,91 @@ public static class FunctionMeasurement
     // the containing function.
     private sealed class Counter
     {
+        private static readonly HashSet<SyntaxKind> NestingKinds = new()
+        {
+            SyntaxKind.IfStatement,
+            SyntaxKind.ForStatement,
+            SyntaxKind.ForEachStatement,
+            SyntaxKind.ForEachVariableStatement,
+            SyntaxKind.WhileStatement,
+            SyntaxKind.DoStatement,
+            SyntaxKind.SwitchStatement,
+            SyntaxKind.TryStatement,
+            SyntaxKind.CatchClause,
+            SyntaxKind.FinallyClause,
+            SyntaxKind.UsingStatement,
+            SyntaxKind.LockStatement,
+        };
+
+        private static readonly HashSet<SyntaxKind> BranchKinds = new()
+        {
+            SyntaxKind.IfStatement,
+            SyntaxKind.ConditionalExpression,
+            SyntaxKind.ForStatement,
+            SyntaxKind.ForEachStatement,
+            SyntaxKind.ForEachVariableStatement,
+            SyntaxKind.WhileStatement,
+            SyntaxKind.DoStatement,
+            SyntaxKind.CatchClause,
+            SyntaxKind.CaseSwitchLabel,
+            SyntaxKind.CasePatternSwitchLabel,
+            SyntaxKind.LogicalAndExpression,
+            SyntaxKind.LogicalOrExpression,
+            SyntaxKind.CoalesceExpression,
+            SyntaxKind.CoalesceAssignmentExpression,
+        };
+
         public int Complexity { get; private set; } = 1;
         public int DeepestNesting { get; private set; }
         public int DeepestLine { get; private set; }
 
-        public void VisitForMeasurement(SyntaxNode node, bool insideNestedLocalFunction)
-            => Walk(node, depth: 0, insideNestedLocalFunction);
+        public void VisitForMeasurement(SyntaxNode node) => Walk(node, depth: 0);
 
-        private void Walk(SyntaxNode node, int depth, bool insideNestedLocalFunction)
+        private void Walk(SyntaxNode node, int depth)
         {
-            if (node is LocalFunctionStatementSyntax)
-            {
-                if (insideNestedLocalFunction) return;
-                // A nested local function measures on its own; its contents are
-                // excluded here entirely.
-                return;
-            }
-            depth = ApplyBranchPoint(node, depth);
+            if (node is LocalFunctionStatementSyntax) return;
+            var walkedDepth = ApplyBranchPoint(node, depth);
             foreach (var child in node.ChildNodes())
-            {
-                var childDepth = depth;
-                if (node is ElseClauseSyntax && child is IfStatementSyntax)
-                    childDepth = depth - 1; // else-if stays at its if's depth
-                if (node is TryStatementSyntax && child is CatchClauseSyntax or FinallyClauseSyntax)
-                    childDepth = depth - 1; // catch/finally stay at their try's depth
-                Walk(child, childDepth, insideNestedLocalFunction);
-            }
+                Walk(child, ChildDepth(node, child, walkedDepth));
         }
+
+        private static int ChildDepth(SyntaxNode parent, SyntaxNode child, int depth)
+        {
+            if (IsElseIf(parent, child)) return depth - 1;
+            if (IsTryHandler(parent, child)) return depth - 1;
+            return depth;
+        }
+
+        private static bool IsElseIf(SyntaxNode parent, SyntaxNode child)
+            => parent is ElseClauseSyntax && child is IfStatementSyntax;
+
+        private static bool IsTryHandler(SyntaxNode parent, SyntaxNode child)
+            => parent is TryStatementSyntax && child is CatchClauseSyntax or FinallyClauseSyntax;
 
         private int ApplyBranchPoint(SyntaxNode node, int depth)
         {
-            var result = depth;
-            if (IsNestingConstruct(node))
-            {
-                result = depth + 1;
-                if (result > DeepestNesting)
-                {
-                    DeepestNesting = result;
-                    DeepestLine = node.GetLocation().GetLineSpan().StartLinePosition.Line;
-                }
-            }
+            var nesting = IsNestingConstruct(node);
+            var result = nesting ? depth + 1 : depth;
+            if (nesting) UpdateDeepest(node, result);
             if (IsBranchPoint(node)) Complexity += 1;
             return result;
         }
 
-        private static bool IsNestingConstruct(SyntaxNode node)
+        private void UpdateDeepest(SyntaxNode node, int depth)
         {
-            // Catch and finally count as constructs so their correction (walked
-            // one level below the try) lands their contents back at the try's
-            // own depth, matching the cross-language policy.
-            return node is IfStatementSyntax
-                or ForStatementSyntax or ForEachStatementSyntax or ForEachVariableStatementSyntax
-                or WhileStatementSyntax or DoStatementSyntax
-                or SwitchStatementSyntax or TryStatementSyntax
-                or CatchClauseSyntax or FinallyClauseSyntax
-                or UsingStatementSyntax or LockStatementSyntax;
+            if (depth <= DeepestNesting) return;
+            DeepestNesting = depth;
+            DeepestLine = node.GetLocation().GetLineSpan().StartLinePosition.Line;
         }
+
+        private static bool IsNestingConstruct(SyntaxNode node)
+            => NestingKinds.Contains(node.Kind());
 
         private static bool IsBranchPoint(SyntaxNode node)
         {
-            switch (node)
-            {
-                case IfStatementSyntax:
-                case ConditionalExpressionSyntax:
-                case ForStatementSyntax or ForEachStatementSyntax or ForEachVariableStatementSyntax:
-                case WhileStatementSyntax or DoStatementSyntax:
-                case CatchClauseSyntax:
-                case CaseSwitchLabelSyntax or CasePatternSwitchLabelSyntax:
-                    return true;
-                case SwitchExpressionArmSyntax arm:
-                    return arm.Pattern is not DiscardPatternSyntax;
-                case BinaryExpressionSyntax binary:
-                    return binary.IsKind(SyntaxKind.LogicalAndExpression)
-                        || binary.IsKind(SyntaxKind.LogicalOrExpression)
-                        || binary.IsKind(SyntaxKind.CoalesceExpression);
-                case AssignmentExpressionSyntax assignment:
-                    return assignment.IsKind(SyntaxKind.CoalesceAssignmentExpression);
-                default:
-                    return false;
-            }
+            if (BranchKinds.Contains(node.Kind())) return true;
+            if (node is not SwitchExpressionArmSyntax arm) return false;
+            return arm.Pattern is not DiscardPatternSyntax;
         }
     }
 }

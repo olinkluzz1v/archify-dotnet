@@ -5,6 +5,7 @@ import { loadConfig, extractFacts, buildGraph, evaluateGraph } from '../lib/anal
 import { MODULE_ROOT } from './helpers.mjs';
 
 const FIXTURE = path.join(MODULE_ROOT, 'test', 'fixtures', 'csharp-basic');
+const PROJECT_FIXTURE = path.join(MODULE_ROOT, 'test', 'fixtures', 'csharp-projects');
 const config = () => loadConfig();
 
 function analyze() {
@@ -41,12 +42,18 @@ test('csharp: declared project references stay separate from resolved dependenci
   assert.ok(!facts.imports.some((imp) => imp.from.startsWith('src/App/Data/') && imp.to === 'src/Core/Clock.cs'));
   // Web does use Core.Clock: that edge is real evidence.
   assert.ok(facts.imports.some((imp) => imp.from === 'src/App/Web/HomeController.cs' && imp.to === 'src/Core/Clock.cs' && imp.resolved));
+  const nested = facts.imports.find((imp) => imp.to === 'src/Core/Clock.cs' && /Nested/.test(imp.specifier || ''));
+  assert.equal(nested?.specifier, 'Core.Clock.Nested', 'nested source types keep their containing type in evidence');
 });
 
 test('csharp: unbound third-party types are visible unresolved evidence, never edges', () => {
   const facts = analyze();
   const external = facts.imports.filter((imp) => !imp.resolved && /Newtonsoft/.test(imp.specifier));
   assert.ok(external.length >= 1, 'Newtonsoft reference recorded as unresolved');
+  const staticChain = facts.imports.filter((imp) => !imp.resolved && imp.specifier === 'Newtonsoft.Json.JsonConvert.SerializeObject');
+  assert.equal(staticChain.length, 1, 'one static external member chain is one unresolved record');
+  const fragments = facts.imports.filter((imp) => !imp.resolved && ['Json', 'JsonConvert', 'SerializeObject'].includes(imp.specifier));
+  assert.deepEqual(fragments, [], 'member-chain fragments do not become duplicate unresolved records');
   assert.ok(facts.unresolved.external >= 1);
   assert.ok(!facts.imports.some((imp) => imp.resolved && /Newtonsoft/.test(imp.specifier || '')));
   const total = Object.values(facts.unresolved).reduce((sum, count) => sum + count, 0);
@@ -57,9 +64,15 @@ test('csharp: function complexity and nesting measurements feed the shared rule'
   const facts = analyze();
   const complex = facts.functions.find((fn) => fn.qualname === 'App.Web.HomeController.Complex');
   assert.ok(complex, 'measured');
-  assert.equal(complex.complexity, 9);
+  assert.equal(complex.complexity, 6);
   assert.equal(complex.nesting, 2);
   assert.ok(complex.sourceRange.sha256.length === 64);
+  const local = facts.functions.find((fn) => fn.qualname === 'App.Web.MeasurementCases.Counter.get.<locals>.Local');
+  assert.ok(local, 'local functions inside accessors are measured');
+  assert.equal(local.complexity, 2);
+  const expressionProperty = facts.functions.find((fn) => fn.qualname === 'App.Web.MeasurementCases.Expression.get');
+  assert.ok(expressionProperty, 'expression-bodied properties measure as getters');
+  assert.equal(expressionProperty.complexity, 2);
 });
 
 test('csharp: the module graph reports the known cycle with exact membership', () => {
@@ -71,6 +84,21 @@ test('csharp: the module graph reports the known cycle with exact membership', (
   const subjects = JSON.stringify(cycle.subjects || cycle);
   assert.ok(subjects.includes('src-app-data') && subjects.includes('src-app-services'), 'cycle membership is exactly Services and Data');
   assert.ok(!subjects.includes('src-app-web'), 'Web is not part of the cycle');
+});
+
+test('csharp: root projects group cleanly and unsupported project references stay visible', () => {
+  const { facts } = extractFacts(PROJECT_FIXTURE, { language: 'csharp', config: config() });
+  const root = facts.languageScope.projects.find((project) => project.id === 'Root.csproj');
+  assert.deepEqual(root.references, [], 'conditional project references are not followed without MSBuild evaluation');
+  assert.deepEqual(facts.languageScope.declaredReferencesOutsideScope, [
+    { project: 'Root.csproj', reference: '../../Outside/Outside.csproj' },
+  ], 'escaping literal references stay visible; wildcard and expansion references are not treated as literal paths');
+  assert.ok(!facts.imports.some((imp) => imp.resolved && imp.to === 'Sub/SubType.cs'), 'conditional references manufacture no binding');
+  const graph = buildGraph(facts, config());
+  const feature = graph.modules.find((module) => module.files === 1 && module.entry.includes('Feature/UsesSub.cs'));
+  assert.equal(feature.path, 'Feature', 'root project feature paths do not gain a leading slash');
+  const rootFile = graph.modules.find((module) => module.entry.includes('RootFile.cs'));
+  assert.equal(rootFile.path, '', "files at a root project root stay in the root module");
 });
 
 test('csharp: missing SDK fails with an actionable diagnostic', () => {

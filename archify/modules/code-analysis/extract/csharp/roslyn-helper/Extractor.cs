@@ -22,11 +22,18 @@ public sealed class Extractor
     private readonly Dictionary<string, SyntaxTree> treeByPath = new();
     private readonly Dictionary<SyntaxTree, string> pathByTree = new();
     private readonly Dictionary<string, SourceText> textByPath = new();
-    private readonly List<(string path, SyntaxTree tree, CSharpCompilation compilation)> units = new();
     private readonly HashSet<string> declaredNamespaces = new(StringComparer.Ordinal);
     private readonly HashSet<string> declaredTypeNames = new(StringComparer.Ordinal);
 
     public HelperOutput Run(HelperInput input)
+    {
+        ParseSources(input);
+        CollectDeclaredNames();
+        var compilations = BuildCompilations(input, HostReferences());
+        return AnalyzeUnits(BuildUnits(input, compilations));
+    }
+
+    private void ParseSources(HelperInput input)
     {
         var parseOptions = new CSharpParseOptions(LanguageVersion.Latest);
         foreach (var pair in input.Sources.OrderBy(p => p.Key, StringComparer.Ordinal))
@@ -37,57 +44,83 @@ public sealed class Extractor
             treeByPath[pair.Key] = tree;
             pathByTree[tree] = pair.Key;
         }
+    }
 
+    private void CollectDeclaredNames()
+    {
         foreach (var tree in treeByPath.Values)
             CollectDeclaredNames(tree);
+    }
 
-        var references = HostReferences();
-        var compilations = BuildCompilations(input, references);
-
-        foreach (var project in input.Projects)
-            foreach (var file in project.Files)
-                if (treeByPath.TryGetValue(file, out var tree) && compilations.TryGetValue(project.Id, out var comp))
-                    units.Add((file, tree, comp));
-        var loose = input.LooseFiles.Where(f => treeByPath.ContainsKey(f)).Select(f => treeByPath[f]).ToList();
-        if (loose.Count > 0 && compilations.TryGetValue("", out var looseComp))
-            foreach (var tree in loose)
-                units.Add((pathByTree[tree], tree, looseComp));
-
-        var output = new HelperOutput
-        {
-            Tool = new ToolInfo
-            {
-                Roslyn = typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ?? "unknown",
-                Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
-            },
-        };
-        foreach (var (path, tree, compilation) in units.OrderBy(u => u.path, StringComparer.Ordinal))
-            output.Files.Add(AnalyzeFile(path, tree, compilation));
+    private HelperOutput AnalyzeUnits(List<AnalysisUnit> units)
+    {
+        var output = new HelperOutput { Tool = CreateToolInfo() };
+        foreach (var unit in units.OrderBy(u => u.Path, StringComparer.Ordinal))
+            output.Files.Add(AnalyzeFile(unit));
         return output;
+    }
+
+    private static ToolInfo CreateToolInfo()
+    {
+        return new ToolInfo
+        {
+            Roslyn = typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ?? "unknown",
+            Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+        };
+    }
+
+    private List<AnalysisUnit> BuildUnits(HelperInput input, Dictionary<string, CSharpCompilation> compilations)
+    {
+        var units = new List<AnalysisUnit>();
+        var projectFiles = input.Projects.SelectMany(project => project.Files.Select(file => new { project.Id, file }));
+        foreach (var pair in projectFiles)
+        {
+            var unit = ProjectUnit(pair.Id, pair.file, compilations);
+            if (unit != null) units.Add(unit);
+        }
+        AddLooseUnits(input, compilations, units);
+        return units;
+    }
+
+    private AnalysisUnit? ProjectUnit(string projectId, string file, Dictionary<string, CSharpCompilation> compilations)
+    {
+        if (!treeByPath.TryGetValue(file, out var tree)) return null;
+        if (!compilations.TryGetValue(projectId, out var compilation)) return null;
+        return new AnalysisUnit { Path = file, Tree = tree, Compilation = compilation };
+    }
+
+    private void AddLooseUnits(HelperInput input, Dictionary<string, CSharpCompilation> compilations, List<AnalysisUnit> units)
+    {
+        if (!compilations.TryGetValue("", out var compilation)) return;
+        foreach (var tree in input.LooseFiles.Where(file => treeByPath.ContainsKey(file)).Select(file => treeByPath[file]))
+            units.Add(new AnalysisUnit { Path = pathByTree[tree], Tree = tree, Compilation = compilation });
     }
 
     private void CollectDeclaredNames(SyntaxTree tree)
     {
         foreach (var node in tree.GetRoot().DescendantNodes())
+            CollectDeclaredName(node);
+    }
+
+    private void CollectDeclaredName(SyntaxNode node)
+    {
+        switch (node)
         {
-            switch (node)
-            {
-                case NamespaceDeclarationSyntax ns:
-                    AddNamespaceParts(ns.Name.ToString());
-                    break;
-                case FileScopedNamespaceDeclarationSyntax fns:
-                    AddNamespaceParts(fns.Name.ToString());
-                    break;
-                case TypeDeclarationSyntax type:
-                    declaredTypeNames.Add(type.Identifier.ValueText);
-                    break;
-                case EnumDeclarationSyntax en:
-                    declaredTypeNames.Add(en.Identifier.ValueText);
-                    break;
-                case DelegateDeclarationSyntax del:
-                    declaredTypeNames.Add(del.Identifier.ValueText);
-                    break;
-            }
+            case NamespaceDeclarationSyntax ns:
+                AddNamespaceParts(ns.Name.ToString());
+                break;
+            case FileScopedNamespaceDeclarationSyntax fns:
+                AddNamespaceParts(fns.Name.ToString());
+                break;
+            case TypeDeclarationSyntax type:
+                declaredTypeNames.Add(type.Identifier.ValueText);
+                break;
+            case EnumDeclarationSyntax en:
+                declaredTypeNames.Add(en.Identifier.ValueText);
+                break;
+            case DelegateDeclarationSyntax del:
+                declaredTypeNames.Add(del.Identifier.ValueText);
+                break;
         }
     }
 
@@ -105,164 +138,228 @@ public sealed class Extractor
         if (data == null) return result;
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var candidate in data.Split(Path.PathSeparator))
-        {
-            if (!candidate.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) continue;
-            var name = Path.GetFileNameWithoutExtension(candidate);
-            if (!seen.Add(name)) continue;
-            try { result.Add(MetadataReference.CreateFromFile(candidate)); }
-            catch { /* non-managed or unreadable host assembly: skip */ }
-        }
+            AddHostReference(candidate, seen, result);
         return result;
+    }
+
+    private static void AddHostReference(string candidate, HashSet<string> seen, List<MetadataReference> result)
+    {
+        if (!candidate.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return;
+        if (!seen.Add(Path.GetFileNameWithoutExtension(candidate))) return;
+        try { result.Add(MetadataReference.CreateFromFile(candidate)); }
+        catch { /* non-managed or unreadable host assembly: skip */ }
     }
 
     private Dictionary<string, CSharpCompilation> BuildCompilations(HelperInput input, List<MetadataReference> host)
     {
-        var byId = new Dictionary<string, ProjectInput>(StringComparer.Ordinal);
-        foreach (var project in input.Projects) byId[project.Id] = project;
+        var byId = input.Projects.ToDictionary(project => project.Id, StringComparer.Ordinal);
+        var created = CreateProjectCompilations(input.Projects, host);
+        AddProjectReferences(input.Projects, byId, created);
+        var compilations = new Dictionary<string, CSharpCompilation>(created, StringComparer.Ordinal);
+        AddLooseCompilation(input, host, created, compilations);
+        return compilations;
+    }
 
-        // Transitive closure of declared project references, cycle-guarded.
-        var closureCache = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        List<string> Closure(string id)
-        {
-            if (closureCache.TryGetValue(id, out var memo)) return memo;
-            var result = new List<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal) { id };
-            var queue = new Queue<string>();
-            if (byId.TryGetValue(id, out var self))
-                foreach (var direct in self.References) queue.Enqueue(direct);
-            while (queue.Count > 0)
-            {
-                var current = queue.Dequeue();
-                if (!seen.Add(current) || !byId.ContainsKey(current)) continue;
-                result.Add(current);
-                foreach (var next in byId[current].References) queue.Enqueue(next);
-            }
-            closureCache[id] = result;
-            return result;
-        }
-
+    private Dictionary<string, CSharpCompilation> CreateProjectCompilations(List<ProjectInput> projects, List<MetadataReference> host)
+    {
         var created = new Dictionary<string, CSharpCompilation>(StringComparer.Ordinal);
-        foreach (var project in input.Projects)
-        {
-            var trees = project.Files.Where(f => treeByPath.ContainsKey(f)).Select(f => treeByPath[f]).ToList();
-            created[project.Id] = CSharpCompilation.Create(
-                project.Name, trees, host,
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        }
+        foreach (var project in projects)
+            created[project.Id] = CreateProjectCompilation(project, host);
+        return created;
+    }
 
-        var ordered = TopoOrder(input.Projects, byId);
-        foreach (var project in ordered)
+    private CSharpCompilation CreateProjectCompilation(ProjectInput project, List<MetadataReference> host)
+    {
+        var trees = project.Files.Where(file => treeByPath.ContainsKey(file)).Select(file => treeByPath[file]).ToList();
+        return CSharpCompilation.Create(
+            project.Name, trees, host,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    private void AddProjectReferences(
+        List<ProjectInput> projects,
+        Dictionary<string, ProjectInput> byId,
+        Dictionary<string, CSharpCompilation> created)
+    {
+        var closureCache = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var project in TopoOrder(projects, byId))
         {
-            var references = Closure(project.Id)
-                .Where(refId => refId != project.Id && created.ContainsKey(refId))
-                .Select(refId => (MetadataReference)created[refId].ToMetadataReference())
-                .ToList();
+            var references = ProjectReferences(project, byId, created, closureCache);
             if (references.Count > 0)
                 created[project.Id] = created[project.Id].AddReferences(references);
         }
+    }
 
-        var compilations = new Dictionary<string, CSharpCompilation>(created, StringComparer.Ordinal);
+    private List<MetadataReference> ProjectReferences(
+        ProjectInput project,
+        Dictionary<string, ProjectInput> byId,
+        Dictionary<string, CSharpCompilation> created,
+        Dictionary<string, List<string>> closureCache)
+    {
+        return ReferenceClosure(project.Id, byId, closureCache)
+            .Where(refId => refId != project.Id && created.ContainsKey(refId))
+            .Select(refId => (MetadataReference)created[refId].ToMetadataReference())
+            .ToList();
+    }
 
-        var looseTrees = input.LooseFiles.Where(f => treeByPath.ContainsKey(f)).Select(f => treeByPath[f]).ToList();
-        if (looseTrees.Count > 0)
+    private static List<string> ReferenceClosure(
+        string id,
+        Dictionary<string, ProjectInput> byId,
+        Dictionary<string, List<string>> closureCache)
+    {
+        if (closureCache.TryGetValue(id, out var memo)) return memo;
+        var result = TraverseReferences(id, byId);
+        closureCache[id] = result;
+        return result;
+    }
+
+    private static List<string> TraverseReferences(string id, Dictionary<string, ProjectInput> byId)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal) { id };
+        var queue = new Queue<string>();
+        EnqueueReferences(id, byId, queue);
+        while (queue.Count > 0)
         {
-            var allRefs = created.Values.Select(c => c.ToMetadataReference()).Cast<MetadataReference>().ToList();
-            compilations[""] = CSharpCompilation.Create(
-                "archify-loose-files", looseTrees, host.Concat(allRefs),
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            var current = queue.Dequeue();
+            if (!seen.Add(current) || !byId.ContainsKey(current)) continue;
+            result.Add(current);
+            EnqueueReferences(current, byId, queue);
         }
-        return compilations;
+        return result;
+    }
+
+    private static void EnqueueReferences(string id, Dictionary<string, ProjectInput> byId, Queue<string> queue)
+    {
+        if (!byId.TryGetValue(id, out var project)) return;
+        foreach (var reference in project.References) queue.Enqueue(reference);
+    }
+
+    private void AddLooseCompilation(
+        HelperInput input,
+        List<MetadataReference> host,
+        Dictionary<string, CSharpCompilation> created,
+        Dictionary<string, CSharpCompilation> compilations)
+    {
+        var looseTrees = input.LooseFiles.Where(file => treeByPath.ContainsKey(file)).Select(file => treeByPath[file]).ToList();
+        if (looseTrees.Count == 0) return;
+        var projectReferences = created.Values.Select(c => c.ToMetadataReference()).Cast<MetadataReference>().ToList();
+        compilations[""] = CSharpCompilation.Create(
+            "archify-loose-files", looseTrees, host.Concat(projectReferences),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
     }
 
     private static List<ProjectInput> TopoOrder(List<ProjectInput> projects, Dictionary<string, ProjectInput> byId)
     {
-        // Dependency order first; projects stuck in a declared reference cycle
-        // append in input order and lose their cycle-closing references (such
-        // cycles cannot compile in reality either).
+        // Dependency order first so acyclic references are populated before their
+        // consumers. Declared reference cycles cannot compile in reality; keeping
+        // their in-memory references is a lenient best-effort reading of the source.
         var ordered = new List<ProjectInput>();
+        var orderedIds = new HashSet<string>(StringComparer.Ordinal);
         var remaining = new List<ProjectInput>(projects);
         var guard = projects.Count * (projects.Count + 2);
         while (remaining.Count > 0 && guard > 0)
         {
             guard -= 1;
-            var ready = remaining.Where(project => project.References.All(AlreadyOrdered)).ToList();
+            var ready = remaining.Where(project => project.References.All(reference => AlreadyOrdered(reference, byId, orderedIds))).ToList();
             if (ready.Count == 0) ready.Add(remaining[0]);
             foreach (var project in ready)
             {
                 ordered.Add(project);
+                orderedIds.Add(project.Id);
                 remaining.Remove(project);
             }
         }
         return ordered;
-
-        bool AlreadyOrdered(string reference)
-            => !byId.ContainsKey(reference) || ordered.Any(project => project.Id == reference);
     }
 
-    private FileOutput AnalyzeFile(string path, SyntaxTree tree, CSharpCompilation compilation)
-    {
-        var result = new FileOutput { Path = path };
-        var root = tree.GetRoot();
+    private static bool AlreadyOrdered(string reference, Dictionary<string, ProjectInput> byId, HashSet<string> orderedIds)
+        => !byId.ContainsKey(reference) || orderedIds.Contains(reference);
 
-        var syntaxError = tree.GetDiagnostics()
-            .Where(d => d.Severity == DiagnosticSeverity.Error)
-            .OrderBy(d => d.Location.SourceSpan.Start)
-            .Select(d => d.GetMessage())
-            .FirstOrDefault();
+    private FileOutput AnalyzeFile(AnalysisUnit unit)
+    {
+        var result = new FileOutput { Path = unit.Path };
+        var syntaxError = FirstSyntaxError(unit.Tree);
         if (syntaxError != null)
         {
             result.SyntaxError = syntaxError;
             return result; // parse-error files keep their file record but contribute no imports
         }
 
-        var model = compilation.GetSemanticModel(tree);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var node in root.DescendantNodes().Where(IsReferenceCandidate))
-        {
-            ISymbol? symbol = null;
-            ImmutableArray<ISymbol> candidates = ImmutableArray<ISymbol>.Empty;
-            try
-            {
-                var info = model.GetSymbolInfo(node);
-                symbol = info.Symbol;
-                candidates = info.CandidateReason != CandidateReason.None ? info.CandidateSymbols : ImmutableArray<ISymbol>.Empty;
-            }
-            catch { continue; }
-
-            if (symbol != null)
-            {
-                var type = UnwrapType(symbol);
-                if (type != null) RecordTypeReference(result, seen, node, type);
-            }
-            else if (candidates.Length > 0)
-            {
-                var sourceTypes = candidates.Select(UnwrapType).Where(t => t != null)
-                    .SelectMany(t => SourceFiles(t!)).Distinct(StringComparer.Ordinal).ToList();
-                if (sourceTypes.Count == 1)
-                {
-                    var type = candidates.Select(UnwrapType).First(t => t != null)!;
-                    RecordTypeReference(result, seen, node, type);
-                }
-                else if (sourceTypes.Count > 1)
-                {
-                    RecordUnresolved(result, seen, node, "ambiguous");
-                }
-            }
-            else
-            {
-                RecordUnbound(result, seen, node);
-            }
-        }
-
-        result.Functions = FunctionMeasurement.Measure(path, root, textByPath[path]);
+        var model = unit.Compilation.GetSemanticModel(unit.Tree);
+        RecordReferences(result, model, unit.Tree.GetRoot());
+        result.Functions = FunctionMeasurement.Measure(unit.Tree.GetRoot(), textByPath[unit.Path]);
         return result;
+    }
+
+    private static string? FirstSyntaxError(SyntaxTree tree)
+    {
+        return tree.GetDiagnostics()
+            .Where(d => d.Severity == DiagnosticSeverity.Error)
+            .OrderBy(d => d.Location.SourceSpan.Start)
+            .Select(d => d.GetMessage())
+            .FirstOrDefault();
+    }
+
+    private void RecordReferences(FileOutput result, SemanticModel model, SyntaxNode root)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in root.DescendantNodes().Where(IsReferenceCandidate))
+            RecordReference(result, seen, model, node);
+    }
+
+    private void RecordReference(FileOutput result, HashSet<string> seen, SemanticModel model, SyntaxNode node)
+    {
+        var binding = BindingFor(model, node);
+        if (!binding.Available) return;
+        if (binding.Symbol != null)
+        {
+            RecordSymbolReference(result, seen, node, binding.Symbol);
+            return;
+        }
+        if (binding.Candidates.Length > 0)
+        {
+            RecordCandidateReference(result, seen, node, binding.Candidates);
+            return;
+        }
+        RecordUnbound(result, seen, node);
+    }
+
+    private static ReferenceBinding BindingFor(SemanticModel model, SyntaxNode node)
+    {
+        try
+        {
+            var info = model.GetSymbolInfo(node);
+            var candidates = info.CandidateReason != CandidateReason.None ? info.CandidateSymbols : ImmutableArray<ISymbol>.Empty;
+            return new ReferenceBinding { Available = true, Symbol = info.Symbol, Candidates = candidates };
+        }
+        catch
+        {
+            return new ReferenceBinding { Available = false, Candidates = ImmutableArray<ISymbol>.Empty };
+        }
+    }
+
+    private void RecordSymbolReference(FileOutput result, HashSet<string> seen, SyntaxNode node, ISymbol symbol)
+    {
+        var type = UnwrapType(symbol);
+        if (type != null) RecordTypeReference(result, seen, node, type);
+    }
+
+    private void RecordCandidateReference(FileOutput result, HashSet<string> seen, SyntaxNode node, ImmutableArray<ISymbol> candidates)
+    {
+        var types = candidates.Select(UnwrapType).Where(type => type != null).Cast<INamedTypeSymbol>().ToList();
+        if (types.Count == 0) return;
+        var sourceTypes = types.SelectMany(type => SourceFiles(type)).Distinct(StringComparer.Ordinal).ToList();
+        if (sourceTypes.Count == 1)
+            RecordTypeReference(result, seen, node, types[0]);
+        if (sourceTypes.Count > 1)
+            RecordUnresolved(result, seen, node, "ambiguous");
     }
 
     private void RecordTypeReference(FileOutput result, HashSet<string> seen, SyntaxNode node, INamedTypeSymbol type)
     {
         var definition = type.OriginalDefinition;
-        var targets = SourceFiles(definition).Where(f => f != result.Path).Distinct(StringComparer.Ordinal).ToList();
+        var targets = SourceFiles(definition).Where(file => file != result.Path).Distinct(StringComparer.Ordinal).ToList();
         foreach (var target in targets)
         {
             var span = node.GetLocation().GetLineSpan();
@@ -325,8 +422,13 @@ public sealed class Extractor
     {
         var firstSegment = written.Split('.')[0];
         if (declaredTypeNames.Contains(firstSegment) || declaredNamespaces.Contains(written)) return true;
-        return declaredNamespaces.Any(ns => ns.StartsWith(firstSegment + ".", StringComparison.Ordinal)
-            || written.StartsWith(ns + ".", StringComparison.Ordinal));
+        return declaredNamespaces.Any(ns => NamespaceMatches(ns, written, firstSegment));
+    }
+
+    private static bool NamespaceMatches(string declared, string written, string firstSegment)
+    {
+        return declared.StartsWith(firstSegment + ".", StringComparison.Ordinal)
+            || written.StartsWith(declared + ".", StringComparison.Ordinal);
     }
 
     private static bool IsReferenceCandidate(SyntaxNode node)
@@ -344,26 +446,53 @@ public sealed class Extractor
     private static string WrittenForm(SyntaxNode node)
     {
         // Expand through qualified names and member access to the outermost
-        // dotted chain, so "ServiceB" inside "Beta.ServiceB" classifies as Beta.
+        // dotted chain, so every identifier in one written chain classifies and
+        // deduplicates as the same logical reference.
         SyntaxNode current = node;
         while (current.Parent is QualifiedNameSyntax) current = current.Parent;
-        while (current.Parent is MemberAccessExpressionSyntax access && access.Expression == current)
+        while (true)
+        {
+            if (current.Parent is not MemberAccessExpressionSyntax access) break;
+            if (!IsMemberAccessPart(access, current)) break;
             current = access;
+        }
         var text = current.ToString();
         return text.Length > 120 ? text.Substring(0, 120) : text;
     }
 
+    private static bool IsMemberAccessPart(MemberAccessExpressionSyntax access, SyntaxNode node)
+    {
+        if (access.Expression == node) return true;
+        return access.Name == node;
+    }
+
     private static INamedTypeSymbol? UnwrapType(ISymbol symbol)
     {
-        return symbol switch
-        {
-            INamedTypeSymbol type => type,
-            IMethodSymbol method => method.ContainingType,
-            IPropertySymbol property => property.ContainingType,
-            IFieldSymbol field => field.ContainingType,
-            IEventSymbol evt => evt.ContainingType,
-            IAliasSymbol alias => alias.Target as INamedTypeSymbol,
-            _ => null,
-        };
+        if (symbol is INamedTypeSymbol type) return type;
+        if (symbol is IAliasSymbol alias) return alias.Target as INamedTypeSymbol;
+        return MemberOwner(symbol);
+    }
+
+    private static INamedTypeSymbol? MemberOwner(ISymbol symbol)
+    {
+        if (symbol is IMethodSymbol method) return method.ContainingType;
+        if (symbol is IPropertySymbol property) return property.ContainingType;
+        if (symbol is IFieldSymbol field) return field.ContainingType;
+        if (symbol is IEventSymbol evt) return evt.ContainingType;
+        return null;
+    }
+
+    private sealed class AnalysisUnit
+    {
+        public required string Path { get; init; }
+        public required SyntaxTree Tree { get; init; }
+        public required CSharpCompilation Compilation { get; init; }
+    }
+
+    private sealed class ReferenceBinding
+    {
+        public bool Available { get; init; }
+        public ISymbol? Symbol { get; init; }
+        public ImmutableArray<ISymbol> Candidates { get; init; }
     }
 }

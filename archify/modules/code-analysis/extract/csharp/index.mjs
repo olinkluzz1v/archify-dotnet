@@ -14,10 +14,14 @@ export const REVISION = 1;
 const DEFAULT_INCLUDE = JSON.parse(fs.readFileSync(new URL('../../config/defaults.json', import.meta.url), 'utf8')).include;
 const CSHARP_INCLUDE = ['**/*.cs'];
 
+function usesDefaultInclude(include) {
+  if (include?.length !== DEFAULT_INCLUDE.length) return false;
+  return DEFAULT_INCLUDE.every((glob, index) => glob === include[index]);
+}
+
 function csharpInclude(include) {
   // Keep the shared defaults stable for existing comparison receipts.
-  return include?.length === DEFAULT_INCLUDE.length && DEFAULT_INCLUDE.every((glob, index) => glob === include[index])
-    ? CSHARP_INCLUDE : include;
+  return usesDefaultInclude(include) ? CSHARP_INCLUDE : include;
 }
 
 export const detect = (root, config) => listFiles(root, { ...config, include: csharpInclude(config.include) }).some((file) => file.endsWith('.cs'));
@@ -39,12 +43,19 @@ const LIMITATIONS = [
   'Unbound names are classified internal or external by namespace comparison with captured declarations. This classification is a heuristic for coverage reporting and never produces edges.',
 ];
 
+function invalidCsharpScope(scope) {
+  if (scope === undefined) return false;
+  if (scope === null) return true;
+  if (typeof scope !== 'object') return true;
+  if (Array.isArray(scope)) return true;
+  return Object.keys(scope).length > 0;
+}
+
 function validateConfig(config) {
-  if (config.csharp !== undefined && (config.csharp === null || typeof config.csharp !== 'object' || Array.isArray(config.csharp) || Object.keys(config.csharp).length > 0)) {
-    fail('extract/csharp-config-invalid', 'The csharp scope currently accepts no settings; remove the csharp key.', {
-      subject: { option: 'config.csharp' }, supportedFixes: ['remove the csharp key from the analysis config'],
-    });
-  }
+  if (!invalidCsharpScope(config.csharp)) return;
+  fail('extract/csharp-config-invalid', 'The csharp scope currently accepts no settings; remove the csharp key.', {
+    subject: { option: 'config.csharp' }, supportedFixes: ['remove the csharp key from the analysis config'],
+  });
 }
 
 function sourceRangeFor(sourceText, fn) {
@@ -57,142 +68,216 @@ function sourceRangeFor(sourceText, fn) {
   return { ...range, sha256: hash(Buffer.from(slice, 'utf8')) };
 }
 
-export function extract(root, config, { onCapture } = {}) {
-  validateConfig(config);
-  const tree = snapshotTree(root, (file) => isCSharpSource(file) || metadataFile(file));
+function exclusionReason(file, include, exclude) {
+  if (!include(file)) return 'config-include-exclude';
+  if (exclude(file)) return 'config-include-exclude';
+  if (buildOutputPart(file)) return 'csharp-build-output-excluded';
+  return null;
+}
+
+function selectSources(tree, config) {
   const include = matcher(csharpInclude(config.include));
   const exclude = matcher(config.exclude || []);
-
   const sources = [];
   const excludedFiles = [];
   for (const file of [...tree.contents.keys()].filter(isCSharpSource).sort()) {
-    const reason = !include(file) || exclude(file) ? 'config-include-exclude'
-      : buildOutputPart(file) ? 'csharp-build-output-excluded' : null;
+    const reason = exclusionReason(file, include, exclude);
     if (reason) excludedFiles.push({ file, reason });
     else sources.push(file);
   }
+  return { sources, excludedFiles };
+}
 
-  const projectFiles = [...tree.contents.keys()].filter((file) => file.endsWith('.csproj')).sort();
+function parseProjects(tree, projectFiles) {
   const parsedProjects = [];
   const projectErrors = [];
   for (const file of projectFiles) {
-    const text = tree.contents.get(file).toString('utf8');
-    const parsed = parseProject(file, text);
-    if (parsed.error) { projectErrors.push({ file, message: parsed.error }); continue; }
-    parsedProjects.push(parsed);
+    const parsed = parseProject(file, tree.contents.get(file).toString('utf8'));
+    if (parsed.error) projectErrors.push({ file, message: parsed.error });
+    else parsedProjects.push(parsed);
   }
+  return { parsedProjects, projectErrors };
+}
 
-  const projectIds = new Set(parsedProjects.map((p) => p.file));
-  const assignment = assignFiles(sources, parsedProjects.map((p) => p.file));
-  const projects = parsedProjects.map((parsed) => {
-    const files = sources.filter((file) => assignment.owners.get(file) === parsed.file).sort();
-    return {
-      id: parsed.file,
-      name: path.posix.basename(parsed.file).replace(/\.csproj$/, ''),
-      directory: path.posix.dirname(parsed.file),
-      files,
-      references: (parsed.references || []).map((includePath) => resolveReference(parsed.file, includePath))
-        .filter((resolved) => resolved !== null),
-      declaredReferences: parsed.references || [],
-    };
-  });
+function projectRecord(parsed, sources, owners) {
+  return {
+    id: parsed.file,
+    name: path.posix.basename(parsed.file).replace(/\.csproj$/, ''),
+    directory: path.posix.dirname(parsed.file),
+    files: sources.filter((file) => owners.get(file) === parsed.file).sort(),
+    references: (parsed.references || []).map((includePath) => resolveReference(parsed.file, includePath)),
+  };
+}
+
+function projectStructure(tree, sources) {
+  const projectFiles = [...tree.contents.keys()].filter((file) => file.endsWith('.csproj')).sort();
+  const { parsedProjects, projectErrors } = parseProjects(tree, projectFiles);
+  const projectIds = new Set(parsedProjects.map((project) => project.file));
+  const assignment = assignFiles(sources, parsedProjects.map((project) => project.file));
+  const projects = parsedProjects.map((parsed) => projectRecord(parsed, sources, assignment.owners));
   const declaredOutside = projects.flatMap((project) => project.references.filter((ref) => !projectIds.has(ref))
     .map((ref) => ({ project: project.id, reference: ref })));
+  return { projectFiles, projectIds, assignment, projects, declaredOutside, projectErrors };
+}
 
-  const helperInput = {
-    sources: Object.fromEntries(sources.sort().map((file) => [file, tree.contents.get(file).toString('base64')])),
-    projects: projects.map((project) => ({ id: project.id, name: project.name, files: project.files, references: project.references.filter((ref) => projectIds.has(ref)) })),
-    looseFiles: assignment.loose.sort(),
+function helperInputFor(tree, sources, structure) {
+  return {
+    sources: Object.fromEntries(sources.map((file) => [file, tree.contents.get(file).toString('base64')])),
+    projects: structure.projects.map((project) => ({
+      id: project.id,
+      name: project.name,
+      files: project.files,
+      references: project.references.filter((ref) => structure.projectIds.has(ref)),
+    })),
+    looseFiles: [...structure.assignment.loose].sort(),
   };
+}
 
-  const { assembly, dotnet, reused } = ensureHelper();
-  const output = runHelper(assembly, dotnet, helperInput);
-  const byFile = new Map((output.files || []).map((file) => [file.path, file]));
+function unresolvedStatus(status) {
+  return ['ambiguous', 'unbound-internal', 'unbound-external'].includes(status);
+}
 
-  const files = [];
-  const imports = [];
-  const functions = [];
-  const parseErrors = [];
-  const unresolved = { external: 0, outside: 0, unknown: 0, opaque: 0 };
-
-  for (const file of sources.sort()) {
-    const sourceBytes = tree.contents.get(file);
-    const sourceText = sourceBytes.toString('utf8');
-    const role = classifyRole(file, config.roles);
-    files.push({ path: file, sourceText, loc: lineCount(sourceText), role });
-    const analyzed = byFile.get(file);
-    if (!analyzed) continue;
-    if (analyzed.syntaxError) {
-      parseErrors.push({ path: file, message: analyzed.syntaxError });
-      continue;
-    }
-    for (const reference of analyzed.references || []) {
-      if (reference.status === 'source' && reference.target) {
-        imports.push({
-          from: file, to: reference.target, specifier: reference.specifier,
-          kind: 'static', line: reference.line, resolved: true,
-        });
-        continue;
-      }
-      const bucket = reference.status === 'unbound-external' ? 'external' : 'unknown';
-      if (reference.status === 'ambiguous' || reference.status === 'unbound-internal' || reference.status === 'unbound-external') {
-        unresolved[bucket] += 1;
-        imports.push({ from: file, specifier: reference.specifier, kind: 'static', line: reference.line, resolved: false });
-      }
-    }
-    for (const fn of analyzed.functions || []) {
-      const sourceRange = sourceRangeFor(sourceText, fn);
-      functions.push({
-        file,
-        name: fn.name,
-        qualname: fn.qualname,
-        syntaxKind: fn.syntaxKind,
-        line: fn.line,
-        endLine: fn.endLine,
-        complexity: fn.complexity,
-        nesting: fn.nesting,
-        deepestLine: fn.deepestLine,
-        ...(sourceRange ? { sourceRange } : {}),
-      });
-    }
+function importRecord(file, reference) {
+  if (reference.status === 'source' && reference.target) {
+    return {
+      from: file, to: reference.target, specifier: reference.specifier,
+      kind: 'static', line: reference.line, resolved: true,
+    };
   }
+  if (!unresolvedStatus(reference.status)) return null;
+  return { from: file, specifier: reference.specifier, kind: 'static', line: reference.line, resolved: false };
+}
 
-  const metadata = projectFiles.concat([...tree.contents.keys()].filter((file) => file.endsWith('.sln')).sort())
-    .sort().map((file) => ({ file, sourceText: tree.contents.get(file).toString('utf8'), sha256: hash(tree.contents.get(file)) }));
+function unresolvedBucket(reference) {
+  return reference.status === 'unbound-external' ? 'external' : 'unknown';
+}
 
-  onCapture?.({
-    coverage: 'source-only', model: null,
-    options: { projects: projects.length, helper: output.tool, reused },
-    reads: metadata.map((input) => [path.join(root, input.file), input.sourceText]),
-  });
+function referenceRecords(file, analyzed, unresolved) {
+  const records = [];
+  for (const reference of analyzed.references || []) {
+    const record = importRecord(file, reference);
+    if (!record) continue;
+    records.push(record);
+    if (!record.resolved) unresolved[unresolvedBucket(reference)] += 1;
+  }
+  return records;
+}
 
+function functionRecord(file, sourceText, fn) {
+  const record = {
+    file,
+    name: fn.name,
+    qualname: fn.qualname,
+    syntaxKind: fn.syntaxKind,
+    line: fn.line,
+    endLine: fn.endLine,
+    complexity: fn.complexity,
+    nesting: fn.nesting,
+    deepestLine: fn.deepestLine,
+  };
+  const sourceRange = sourceRangeFor(sourceText, fn);
+  if (sourceRange) record.sourceRange = sourceRange;
+  return record;
+}
+
+function emptyCollectedFacts() {
+  return {
+    files: [],
+    imports: [],
+    functions: [],
+    parseErrors: [],
+    unresolved: { external: 0, outside: 0, unknown: 0, opaque: 0 },
+  };
+}
+
+function collectAnalyzedFile(file, context) {
+  const { sourceText, analyzed, config, collected } = context;
+  collected.files.push({ path: file, sourceText, loc: lineCount(sourceText), role: classifyRole(file, config.roles) });
+  if (!analyzed) return;
+  if (analyzed.syntaxError) {
+    collected.parseErrors.push({ path: file, message: analyzed.syntaxError });
+    return;
+  }
+  collected.imports.push(...referenceRecords(file, analyzed, collected.unresolved));
+  collected.functions.push(...(analyzed.functions || []).map((fn) => functionRecord(file, sourceText, fn)));
+}
+
+function collectFacts(sources, tree, config, output) {
+  const byFile = new Map((output.files || []).map((file) => [file.path, file]));
+  const collected = emptyCollectedFacts();
+  for (const file of sources) {
+    const sourceText = tree.contents.get(file).toString('utf8');
+    collectAnalyzedFile(file, { sourceText, analyzed: byFile.get(file), config, collected });
+  }
+  return collected;
+}
+
+function metadataFiles(tree, projectFiles) {
+  const solutionFiles = [...tree.contents.keys()].filter((file) => file.endsWith('.sln')).sort();
+  return projectFiles.concat(solutionFiles).sort()
+    .map((file) => ({ file, sourceText: tree.contents.get(file).toString('utf8'), sha256: hash(tree.contents.get(file)) }));
+}
+
+function scopedProjects(projects, projectIds) {
+  return projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    directory: project.directory,
+    files: project.files,
+    references: project.references.filter((ref) => projectIds.has(ref)),
+  }));
+}
+
+function languageScopeFor(context) {
+  const { structure, output, reused, sources, excludedFiles, metadata } = context;
+  return {
+    language: id,
+    sdk: { version: output.tool?.runtime || 'unknown', roslyn: output.tool?.roslyn || 'unknown' },
+    build: { helperReused: reused, compilation: 'per-project-source-only' },
+    projects: scopedProjects(structure.projects, structure.projectIds),
+    looseFiles: [...structure.assignment.loose].sort(),
+    ambiguousOwnership: structure.assignment.ambiguous,
+    declaredReferencesOutsideScope: structure.declaredOutside,
+    projectErrors: structure.projectErrors,
+    selectedFiles: [...sources].sort(),
+    excludedFiles,
+    metadata,
+    limitations: LIMITATIONS,
+  };
+}
+
+function rawFacts(context) {
+  const { root, output, reused, sources, structure, collected, metadata, excludedFiles } = context;
   return {
     schema_version: 1,
     repository: { ...describeRepository(root), language: id, adapter: `roslyn@${output.tool?.roslyn || 'unknown'}`, adapterRevision: REVISION },
-    files,
-    packageMarkers: projectFiles,
-    imports,
+    files: collected.files,
+    packageMarkers: structure.projectFiles,
+    imports: collected.imports,
     symbols: [],
-    functions,
+    functions: collected.functions,
     calls: [],
-    ...(parseErrors.length ? { parse_errors: parseErrors } : {}),
-    unresolved,
-    languageScope: {
-      language: id,
-      sdk: { version: output.tool?.runtime || 'unknown', roslyn: output.tool?.roslyn || 'unknown' },
-      build: { helperReused: reused, compilation: 'per-project-source-only' },
-      projects: projects.map((project) => ({
-        id: project.id, name: project.name, directory: project.directory,
-        files: project.files, references: project.references.filter((ref) => projectIds.has(ref)),
-      })),
-      looseFiles: assignment.loose.sort(),
-      ambiguousOwnership: assignment.ambiguous,
-      declaredReferencesOutsideScope: declaredOutside,
-      projectErrors,
-      selectedFiles: sources.sort(),
-      excludedFiles,
-      metadata,
-      limitations: LIMITATIONS,
-    },
+    ...(collected.parseErrors.length ? { parse_errors: collected.parseErrors } : {}),
+    unresolved: collected.unresolved,
+    languageScope: languageScopeFor(context),
   };
+}
+
+export function extract(root, config, { onCapture } = {}) {
+  validateConfig(config);
+  const tree = snapshotTree(root, (file) => isCSharpSource(file) || metadataFile(file));
+  const { sources, excludedFiles } = selectSources(tree, config);
+  const structure = projectStructure(tree, sources);
+  const { assembly, dotnet, reused } = ensureHelper();
+  const output = runHelper(assembly, dotnet, helperInputFor(tree, sources, structure));
+  const collected = collectFacts(sources, tree, config, output);
+  const metadata = metadataFiles(tree, structure.projectFiles);
+
+  onCapture?.({
+    coverage: 'source-only', model: null,
+    options: { projects: structure.projects.length, helper: output.tool, reused },
+    reads: metadata.map((input) => [path.join(root, input.file), input.sourceText]),
+  });
+
+  return rawFacts({ root, output, reused, sources, structure, collected, metadata, excludedFiles });
 }
