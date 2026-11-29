@@ -73,8 +73,23 @@ function title(f, labelOf, language) {
 
 // The Atlas payload: compact arrays indexed by position. Returns null without
 // raw facts, since files, dependencies and functions all come from them.
+function atlasCoverage(facts, graph, repoLanguage, resolved) {
+  const unresolved = facts.unresolved || graph.unresolved || {};
+  return {
+    records: facts.imports.length,
+    resolved,
+    external: unresolved.external || 0,
+    unknown: (unresolved.unknown || 0) + (unresolved.opaque || 0),
+    outside: unresolved.outside || 0,
+    parseErrors: (facts.parse_errors || []).length,
+    ...(['c', 'cpp'].includes(repoLanguage) ? { notCompiled: facts.languageScope?.excludedFiles?.length || 0 } : {}),
+    excluded: graph.excluded?.files || 0,
+  };
+}
+
 export function buildAtlas({ graph, facts, findings = [], review = null }) {
   if (!facts || !graph) return null;
+  const repoLanguage = facts.repository?.language ?? null;
   const fileModule = fileModuleOf(graph);
   const graphModules = [...graph.modules].sort((a, b) => compareText(a.path, b.path) || compareText(a.id, b.id));
   const analyzed = facts.files.filter((f) => !(graph.excluded?.roles || []).includes(f.role) && fileModule.get(f.path));
@@ -112,7 +127,7 @@ export function buildAtlas({ graph, facts, findings = [], review = null }) {
   const functionFinding = new Map();
   for (const f of findings) {
     const s = f.subject || {};
-    const entry = { id: f.id, code: f.code, severity: f.severity, title: title(f, labelOf, facts.repository.language), accepted: accepted.has(f.id) };
+    const entry = { id: f.id, code: f.code, severity: f.severity, title: title(f, labelOf, repoLanguage), accepted: accepted.has(f.id) };
     if (f.external) {
       const paths = [...new Set([s.file, ...(f.external.locations || []).map(location => location.file)].filter(file => fileIndex.has(file)))];
       entry.kind = paths.length ? 'file' : 'other';
@@ -164,25 +179,15 @@ export function buildAtlas({ graph, facts, findings = [], review = null }) {
     .sort((a, b) => a[0] - b[0] || a[2] - b[2] || compareText(a[1], b[1]));
   for (const [i, fn] of functions.entries()) if (fn[6] !== -1) listed[fn[6]].fn = i;
 
-  const unresolved = facts.unresolved || graph.unresolved || {};
   return {
-    language: facts.repository.language ?? null,
+    language: repoLanguage,
     measured: Array.isArray(facts.functions),
     modules: modules.map((m, i) => ({ id: m.id, label: labels[i], path: m.path, fanIn: m.fanIn, fanOut: m.fanOut })),
     files: files.map((f) => [f.path, f.module, f.loc]),
     edges,
     functions,
     findings: listed,
-    coverage: {
-      records: facts.imports.length,
-      resolved,
-      external: unresolved.external || 0,
-      unknown: (unresolved.unknown || 0) + (unresolved.opaque || 0),
-      outside: unresolved.outside || 0,
-      parseErrors: (facts.parse_errors || []).length,
-      ...(['c', 'cpp'].includes(facts.repository.language) ? { notCompiled: facts.languageScope?.excludedFiles?.length || 0 } : {}),
-      excluded: graph.excluded?.files || 0,
-    },
+    coverage: atlasCoverage(facts, graph, repoLanguage, resolved),
   };
 }
 
