@@ -375,7 +375,7 @@ jobs:
   published-update-manifest:
     needs: scope
     if: >-
-      always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.manifest == 'false'
+      github.repository == 'tt-a1i/archify' && always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.manifest == 'false'
       && (needs.scope.outputs.scope == 'docs' || needs.scope.outputs.scope == 'core'))
     runs-on: ubuntu-latest
     steps:
@@ -632,7 +632,7 @@ jobs:
     needs: scope
     # Reserve Windows runners for relevant changes and fail if classification is invalid.
     if: >-
-      always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.windows == 'false'
+      github.repository == 'tt-a1i/archify' && always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.windows == 'false'
       && (needs.scope.outputs.scope == 'docs' || needs.scope.outputs.scope == 'core'))
     name: Windows test portability (Node ${{ matrix.node-version }})${{ matrix.suffix }}
     strategy:
