@@ -6,9 +6,10 @@
 </p>
 <h3 align="center">Turn anything you want to understand, plan, or share into an interactive visual.</h3>
 
+<p align="center"><img src="docs/assets/archify-readme-hero.png" alt="Archify — interactive diagrams" width="960" /></p>
+
 > **Fork status:** This is `olinkluzz1v/archify-dotnet`, a fork of [`tt-a1i/archify`](https://github.com/tt-a1i/archify). It is maintained as a fork of upstream Archify and adds experimental C#/.NET repository analysis. The upstream project does not maintain or endorse these fork additions.
 
-<p align="center"><img src="docs/assets/archify-readme-hero.png" alt="Archify — interactive diagrams" width="960" /></p>
 
 <p align="center"><strong>Official channels：</strong> <a href="https://archify.si">archify.si</a> · <a href="https://github.com/tt-a1i/archify">GitHub</a><br/>Archify is free and open source. Third-party online services and paid plans are operated by their respective providers and do not represent Archify. <a href="#official-services">Service details →</a></p>
 
