@@ -12,6 +12,10 @@ In the edit loop, use `pnpm run test:changed` for working-tree changes or [run t
 
 When adding a regression test, use the least expensive suite that can reproduce the failure. When speeding up tests or narrowing CI triggers, [measure the improvement and verify coverage](CONTRIBUTING.md#measuring-test-and-ci-improvements). Before integration, [verify CI and reused evidence against the final revision](CONTRIBUTING.md#final-integration-and-follow-up).
 
+## CodeScene
+
+After changing code, run `code_health_review` on the changed files. If Code Health drops, fix the issues, run the review again, and use `code_health_score` to confirm the result. Before finishing, run `pre_commit_code_health_safeguard` and only stop when it passes.
+
 ## Live Archify installations
 
 Install, update, reinstall, or remove a live Archify installation only when the user explicitly requests that action. Repository editing, testing, reviewing, publishing, or syncing does not authorize installation. This applies to Skills CLI, manual ZIP copies, and DSH plugins. Reuse authorization already given for the same action and scope; ask only for unresolved decisions.

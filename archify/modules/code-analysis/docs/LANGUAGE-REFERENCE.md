@@ -1,10 +1,11 @@
 # Language Reference
 
 Each run selects one language. Run these commands from the repository root. The
-JavaScript/TypeScript, Python and Java examples use checked-in fixtures and do
-not build or execute the fixture projects. Go and Rust use a project path you
-supply because those adapters require their respective project metadata and
-installed toolchains.
+JavaScript/TypeScript, Python, Java and C# examples use checked-in fixtures and
+do not build or execute the fixture projects. C# requires an installed .NET
+SDK for Archify's own helper. Go and Rust use a project path you supply because
+those adapters require their respective project metadata and installed
+toolchains.
 
 ## JavaScript and TypeScript
 
@@ -52,6 +53,21 @@ includes declarations, imports and an external-supertype case whose inherited
 member type is deliberately left unresolved. Java cycles are structural
 dependencies; they do not claim class-initialization failure. See
 [Java support and limitations](JAVA.md) for parser and resolution boundaries.
+
+## C#
+
+```sh
+node archify/bin/archify.mjs code-analysis check archify/modules/code-analysis/test/fixtures/csharp-basic --language csharp --out out/csharp --fail-on never
+```
+
+C# analysis requires a .NET SDK 8 or newer for Archify's pinned Roslyn helper;
+the target repository is never restored, built or executed. The adapter records
+compiler-bound type references, project ownership, function complexity and
+visible unresolved scope. A using directive alone, a comment or a string literal
+never becomes an edge. Third-party types remain unresolved evidence. C# cycles
+are structural dependencies; they do not claim type-initialization failure. See
+[C# support and limitations](CSHARP.md) for toolchain, project and coverage
+boundaries.
 
 ## Go
 
