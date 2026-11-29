@@ -8,6 +8,9 @@
 
 <p align="center"><img src="docs/assets/archify-readme-hero.png" alt="Archify — interactive diagrams" width="960" /></p>
 
+> **Fork status:** This is `olinkluzz1v/archify-dotnet`, a fork of [`tt-a1i/archify`](https://github.com/tt-a1i/archify). It is maintained as a fork of upstream Archify and adds experimental C#/.NET repository analysis. The upstream project does not maintain or endorse these fork additions.
+
+
 <p align="center"><strong>Official channels：</strong> <a href="https://archify.si">archify.si</a> · <a href="https://github.com/tt-a1i/archify">GitHub</a><br/>Archify is free and open source. Third-party online services and paid plans are operated by their respective providers and do not represent Archify. <a href="#official-services">Service details →</a></p>
 
 <p align="center">Start with an idea, a question, or a plan. Describe it to your AI agent, and Archify turns it into an interactive HTML you can explore, customize, and share. From travel itineraries and learning maps to complex systems—make it your own.</p>
@@ -48,6 +51,18 @@
 </p>
 
 <p align="center"><a href="#sponsors"><strong>❤️ Partners & sponsors: Kimi Work · Supercode · OpenLux</strong></a></p>
+
+## Fork additions and support boundary
+
+This fork's distinguishing addition is Roslyn-backed C# analysis for Architecture Diagnosis. It requires a .NET SDK 8 or newer, records compiler-bound type references, project ownership and function measurements, and keeps missing-SDK behavior explicit. C# invocation/caller navigation and Razor analysis are not implemented yet. See [C# support and limitations](archify/modules/code-analysis/docs/CSHARP.md).
+
+The installation commands elsewhere in this README are the upstream project's instructions and install upstream Archify unless adapted. This fork uses `dev` as its default integration branch; keep `main` as the upstream-tracking reference when synchronizing. This fork does not currently publish a separate installer or release package. For fork development or local use, clone this repository and run the module directly, for example:
+
+```sh
+node archify/bin/archify.mjs code-analysis check /path/to/dotnet-repo --language csharp --out out/csharp --fail-on never
+```
+
+Report fork-only C# problems in this fork. Please do not send them to upstream as upstream bugs unless they reproduce with the upstream project. Upstream links, license notices and attribution in this README remain part of the original project documentation.
 
 ## See Archify in action
 
