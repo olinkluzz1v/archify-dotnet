@@ -86,8 +86,8 @@ The source panel marks captured changes against the base commit: green gutters f
 
 If the architecture JSON changes or becomes unavailable after startup, the analysis request is rejected and the page asks you to regenerate the diagram. Restart with the updated JSON and open the new URL. The server never rewrites your input JSON or silently combines a new architecture with the previous diagram.
 
-JavaScript, TypeScript, Python, Java, Go, Rust, C and C++ are selectable. Select one
-with `--language ts|py|java|go|rust|c|cpp`; `ts` covers both JavaScript and TypeScript.
+JavaScript, TypeScript, Python, Java, Go, Rust, C, C++ and C# are selectable. Select one
+with `--language ts|py|java|go|rust|c|cpp|csharp`; `ts` covers both JavaScript and TypeScript.
 Each run uses one adapter; the [language reference](LANGUAGE-REFERENCE.md) has example commands and limits. A JS/TS or Python tree that also holds `.java` files
 keeps its language unless its root has a Maven/Gradle build file (see the
 [upgrade note](JAVA.md)). Choose explicitly for a mixed-language root. Add
@@ -101,16 +101,19 @@ Language extraction has its own prerequisites:
 | `ts` | Node.js; the module's bundled TypeScript parser. |
 | `py` | Node only; transplanted Pyright parser, Python 3.14 syntax by default. Set `python.targetVersion` to 3.8–3.14. |
 | `java` | Node.js; the module's bundled `java-parser` dependency; no JDK or project build. |
+| `csharp` | .NET SDK 8+ for Archify's pinned Roslyn helper; no target restore or project build; see [C# scope and tooling](CSHARP.md). |
 | `go` | Go 1.18+ and a root `go.mod`; see [Go scope and tooling](GO.md). |
 | `rust` | Cargo/rustc 1.71+, a root `Cargo.toml` and the locked helper dependencies; see [Rust scope and tooling](RUST.md). |
 | `c`, `cpp` | An existing `compile_commands.json`, Python clang bindings and libclang; see [C/C++ scope and tooling](C_CPP.md). |
 
-The Go and Rust adapters compile Archify's source helper, not the target
-project. Rust's first use may fetch the helper's locked dependencies; cached
-dependencies are required for `rust.offline`. These tools remain necessary
-when optional duplicate detection is enabled.
+The C#, Go and Rust adapters compile Archify's source helper, not the target
+project. C# and Rust first use may fetch the helper's locked dependencies;
+cached dependencies are required for `rust.offline`. These tools remain
+necessary when optional duplicate detection is enabled.
 
 For a Java analysis without a diagram, run `node bin/archify.mjs code-analysis check /path/to/java-repo --language java --out out/java`. No JDK or project build is required. See [Java support and limitations](JAVA.md) for conservative dependency resolution, complexity measurements and syntax coverage.
+
+For a C# analysis without a diagram, run `node bin/archify.mjs code-analysis check /path/to/dotnet-repo --language csharp --out out/csharp`. A .NET SDK 8+ is required for Archify's helper; the target is not restored, built or executed. See [C# support and limitations](CSHARP.md) for compiler binding, project ownership, missing-SDK behavior and coverage limits.
 
 Output defaults to a system temporary directory. Add `--out out/my-project` to choose a persistent output directory. Use the printed URL: double-clicking a static HTML file cannot start local code analysis.
 
@@ -682,6 +685,10 @@ Parser and schema packages are bundled in `vendor/`, so `serve`, `check` and `ta
 An offline report exports the captured snapshot and labels it as not checked against current source. Changed, missing, and unverifiable evidence is called out in both the preview and exported brief; ask your coding AI to read the current files before editing. An expired page or a rejected server request requires retry or re-analysis. Export does not apply a patch or execute project checks.
 
 Relationships and metrics are folded below the code evidence. A source link opens the nine-line context; **Show full file** expands the file while preserving function-range highlighting. **Hide analysis** frees space for the canvas; use the restore control to reopen the reader. Unchecked categories remain visible in the overview; a clean result only covers the rules that ran.
+
+### C# source investigation
+
+Use `--language csharp` at a .NET repository root. An installed .NET SDK 8+ is required. C# extraction records compiler-bound type references, project ownership and function measurements, but this revision has no invocation call collection; saved and paired questions cannot follow C# callers or callees. See [C# support](CSHARP.md) for commands, toolchain cost, safety and limitations.
 
 ### Go source investigation
 
