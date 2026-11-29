@@ -647,7 +647,7 @@ canonicalZipTest('built archives contain the embedded notifier runtime', () => {
   }
 });
 
-canonicalZipTest('archive build excludes untracked files and external symlinks from the live working tree', () => {
+canonicalZipTest('archive build excludes untracked files and external symlinks from the live working tree', (t) => {
   const marker = `.package-negative-${process.pid}-${Date.now()}`;
   const untracked = path.join(repoRoot, 'archify', `${marker}.txt`);
   const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'archify-package-external-'));
@@ -659,7 +659,15 @@ canonicalZipTest('archive build excludes untracked files and external symlinks f
   try {
     fs.writeFileSync(untracked, 'must not ship\n');
     fs.writeFileSync(externalTarget, 'external content must not ship\n');
-    fs.symlinkSync(externalTarget, externalLink, 'file');
+    try {
+      fs.symlinkSync(externalTarget, externalLink, 'file');
+    } catch (error) {
+      if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error?.code)) {
+        t.skip(`file symlinks unavailable: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
 
     const build = spawnBuildZip(archive);
     assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
