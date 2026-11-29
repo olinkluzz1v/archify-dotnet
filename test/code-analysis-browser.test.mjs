@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ChromeVisualBrowser, findChrome } from '../archify/bin/visual-check.mjs';
 import { startAnalysisView } from '../archify/modules/code-analysis/bin/serve.mjs';
+import { ensureHelper } from '../archify/modules/code-analysis/extract/csharp/helper.mjs';
 import { assertOfflineArtifact } from './helpers/offline-fonts.mjs';
 
 const cli = fileURLToPath(new URL('../archify/bin/archify.mjs', import.meta.url));
@@ -341,6 +342,7 @@ test('Code Analysis presents C# cycles as structural dependencies and Atlas hand
       { from: 'data', to: 'services', label: 'uses' },
     ],
   }));
+  ensureHelper();
   const view = await startAnalysisView([root, '--ir', ir, '--out', path.join(scratch, 'view'), '--language', 'csharp']);
   const sockets = new Set();
   view.server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });

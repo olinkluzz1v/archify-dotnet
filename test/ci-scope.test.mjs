@@ -628,9 +628,9 @@ for (const [job, gate, variable] of [
   ['windows-test-portability', 'windows', 'RUN_WINDOWS'],
   ['published-update-manifest', 'manifest', 'RUN_MANIFEST'],
 ]) {
-  test(`${job} skips only when a successful scope explicitly excludes it`, () => {
+  test(`${job} skips on forks, and on upstream only when a successful scope explicitly excludes it`, () => {
     const lane = workflow.jobs[job];
-    assert.equal(lane.if, `always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.${gate} == 'false' `
+    assert.equal(lane.if, `github.repository == 'tt-a1i/archify' && always() && !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.${gate} == 'false' `
       + "&& (needs.scope.outputs.scope == 'docs' || needs.scope.outputs.scope == 'core'))");
     const guard = lane.steps.find(step => step.name === 'Require successful scope checks');
     assert.equal(guard.env[variable], '${{ needs.scope.outputs.' + gate + ' }}');
